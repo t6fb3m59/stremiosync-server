@@ -38,6 +38,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -66,6 +68,13 @@ spec:
               value: {{ .Values.limits.members | quote }}
             - name: STREMIOSYNC_MAX_MESSAGES
               value: {{ .Values.limits.messages | quote }}
+            {{- if eq (include "stremiosync.snapshot" .) "true" }}
+            - name: STREMIOSYNC_STATE_FILE
+              value: /data/rooms.snap
+          volumeMounts:
+            - name: rooms
+              mountPath: /data
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /health
@@ -84,6 +93,12 @@ spec:
               drop: ["ALL"]
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+      {{- if eq (include "stremiosync.snapshot" .) "true" }}
+      volumes:
+        - name: rooms
+          persistentVolumeClaim:
+            claimName: {{ include "stremiosync.fullname" . }}-rooms
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -4,6 +4,7 @@
 
 pub mod msg;
 pub mod room;
+mod snapshot;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -47,6 +48,10 @@ pub const OFFLINE_MS: i64 = 3_000;
 /// A host who drops may come back within this and keep the crown.
 pub const HOST_GRACE_MS: i64 = 20_000;
 pub const EMPTY_ROOM_MS: i64 = 10 * 60_000;
+/// After a restart, members keep their slots this long, so a slow update doesn't cost them the room.
+pub const RESTORE_GRACE_MS: i64 = 60_000;
+/// An older snapshot is stale: the rooms have moved on without the server.
+pub const SNAPSHOT_MAX_AGE_MS: i64 = 5 * 60_000;
 /// Queued messages per member before it counts as a slow consumer.
 pub const OUTBOX: usize = 256;
 
@@ -67,6 +72,13 @@ const MAX_REPORTED_DELAY_MS: f64 = 2_000.0;
 pub struct Outlet {
     pub tx: mpsc::Sender<Utf8Bytes>,
     pub kill: Arc<Notify>,
+}
+
+/// Goes nowhere: a restored member's until they reconnect.
+impl Default for Outlet {
+    fn default() -> Self {
+        Self::new().0
+    }
 }
 
 impl Outlet {
@@ -275,6 +287,53 @@ impl Hub {
         self.limits
     }
 
+    /// The rooms, saved compactly, or None when nobody is connected (nothing worth keeping).
+    pub fn snapshot(&self, now: i64) -> Option<Vec<u8>> {
+        let st = self.lock();
+        if !st.rooms.values().any(|r| r.members.values().any(|m| m.connected)) {
+            return None;
+        }
+        Some(snapshot::encode(now, st.next_order, &st.rooms))
+    }
+
+    /// Loads a snapshot's rooms; returns how many.
+    pub fn restore(&self, bytes: &[u8], now: i64) -> Result<usize, String> {
+        let snap = snapshot::decode(bytes)?;
+        if now - snap.at > SNAPSHOT_MAX_AGE_MS {
+            return Err(format!("snapshot is {} s old", (now - snap.at) / 1000));
+        }
+        if snap.at - now > 60_000 {
+            return Err("snapshot is from the future (the clock changed)".into());
+        }
+        let mut st = self.lock();
+        st.next_order = st.next_order.max(snap.next_order);
+        let n = snap.rooms.len();
+        for room in snap.rooms {
+            let room = snapshot::load_room(room, now);
+            st.rooms.insert(room.code.clone(), room);
+        }
+        Ok(n)
+    }
+
+    /// Tells everyone the server is restarting, so they reconnect quickly.
+    pub fn restarting(&self) {
+        let msg = encode(&ServerMsg::Restart);
+        for room in self.lock().rooms.values() {
+            for m in room.members.values().filter(|m| m.connected) {
+                m.out.send(&msg);
+            }
+        }
+    }
+
+    /// Closes every connection (shutting down).
+    pub fn close_all(&self) {
+        for room in self.lock().rooms.values() {
+            for m in room.members.values().filter(|m| m.connected) {
+                m.out.kill.notify_one();
+            }
+        }
+    }
+
     pub fn room_count(&self) -> usize {
         self.lock().rooms.len()
     }
@@ -370,6 +429,7 @@ impl Hub {
                 m.conn = conn;
                 m.out = out.clone();
                 m.connected = true;
+                m.restored = false;
                 m.last_seen = now;
                 m.name = name.clone();
                 m.avatar = avatar;
@@ -385,6 +445,7 @@ impl Hub {
                         conn,
                         out: out.clone(),
                         connected: true,
+                        restored: false,
                         last_seen: now,
                         key: String::new(),
                         in_player: false,
@@ -402,6 +463,7 @@ impl Hub {
             }
         }
         room.empty_since = None;
+        room.restored = false;
         if room.host == id {
             room.host_gone_since = None;
         }
@@ -643,13 +705,16 @@ impl Hub {
             let mut silent = vec![];
             let mut gone = vec![];
             for m in room.members.values_mut() {
-                if now - m.last_seen <= OFFLINE_MS {
+                let grace = if m.restored { RESTORE_GRACE_MS } else { OFFLINE_MS };
+                if now - m.last_seen <= grace {
                     continue;
                 }
                 if m.connected {
                     m.out.kill.notify_one(); // a live client reconnects at once
                 }
-                if m.watching {
+                if m.restored {
+                    m.watching = false; // left during the restart: gone quietly, not a dropout
+                } else if m.watching {
                     m.watching = false; // crashed, frozen or offline: dropped out
                     silent.push((m.id.clone(), m.name.clone(), m.last_seen, m.dur));
                 }
@@ -668,10 +733,14 @@ impl Hub {
                 room.dirty = true;
             }
             room.flush_view();
+            let gone = room.members.is_empty() && room.restored;
             let expired = room.members.is_empty() && room.empty_since.is_some_and(|t| now - t > EMPTY_ROOM_MS);
-            if expired {
+            if gone {
+                info!("room {code} closed (nobody came back after the restart)");
+            } else if expired {
                 info!("room {code} closed (empty)");
             }
+            let expired = gone || expired;
             !expired
         });
     }

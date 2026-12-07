@@ -17,3 +17,9 @@ services:
       # STREMIOSYNC_MAX_ROOMS: "10000"   # 0 = no limit
       # STREMIOSYNC_MAX_MEMBERS: "24"    # people per room; 0 = no limit
       # STREMIOSYNC_MAX_MESSAGES: "20"   # a second per connection; 0 = no limit
+      # STREMIOSYNC_STATE_FILE: /data/rooms.snap   # keep the rooms through restarts (with the volume below)
+    # volumes:
+    #   - stremiosync-data:/data
+
+# volumes:
+#   stremiosync-data:

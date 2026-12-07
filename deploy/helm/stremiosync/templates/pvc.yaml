@@ -1,0 +1,16 @@
+{{- if eq (include "stremiosync.snapshot" .) "true" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "stremiosync.fullname" . }}-rooms
+  labels:
+    {{- include "stremiosync.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.roomSnapshot.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.roomSnapshot.size }}
+{{- end }}

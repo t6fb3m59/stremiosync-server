@@ -220,6 +220,8 @@ pub enum ServerMsg<'a> {
         code: &'a str,
         msg: &'a str,
     },
+    /// The server is about to restart with its rooms saved: reconnect soon.
+    Restart,
 }
 
 pub fn encode(msg: &ServerMsg) -> Utf8Bytes {

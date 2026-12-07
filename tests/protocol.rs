@@ -23,6 +23,7 @@ async fn start(password: &str) -> String {
     let config = Config {
         password: password.into(),
         limits: Default::default(),
+        state_file: None,
         extra_origins: vec![],
     };
     tokio::spawn(serve(listener, config, std::future::pending()));

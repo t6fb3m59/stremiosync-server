@@ -3,6 +3,7 @@
 
 mod messages;
 mod presence;
+mod restart;
 mod rooms;
 mod rules;
 mod timing;

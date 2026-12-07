@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -42,6 +43,10 @@ struct Cli {
     /// Messages a second one connection may send (bursts of 3 s worth); faster is closed. 0 = no limit
     #[arg(long, env = "STREMIOSYNC_MAX_MESSAGES", default_value_t = Limits::default().messages)]
     max_messages: u32,
+
+    /// Save the rooms here on shutdown and load them on start, so viewers stay in their rooms across a restart
+    #[arg(long, env = "STREMIOSYNC_STATE_FILE")]
+    state_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -101,6 +106,7 @@ async fn main() -> ExitCode {
             members: cli.max_members,
             messages: cli.max_messages,
         },
+        state_file: cli.state_file.filter(|p| !p.as_os_str().is_empty()),
         extra_origins: cli
             .origins
             .split(',')

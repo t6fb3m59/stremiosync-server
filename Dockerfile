@@ -22,7 +22,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,id=stremiosync-registry-
     STREMIOSYNC_VERSION="${VERSION#v}" xx-cargo build --release --locked && \
     bin="target/$(xx-cargo --print-target-triple)/release/stremiosync-server" && \
     xx-verify --static "$bin" && \
-    cp "$bin" /stremiosync-server
+    cp "$bin" /stremiosync-server && \
+    mkdir /data
 
 FROM alpine:3.25
 ARG VERSION=
@@ -32,6 +33,8 @@ LABEL org.opencontainers.image.title="StremioSync server" \
       org.opencontainers.image.authors="LogicalKarma" \
       org.opencontainers.image.version="${VERSION}"
 COPY --from=build /stremiosync-server /usr/local/bin/stremiosync-server
+# for STREMIOSYNC_STATE_FILE: mount a volume here
+COPY --from=build --chown=65532:65532 /data /data
 USER 65532:65532
 ENV STREMIOSYNC_LISTEN=:47801
 EXPOSE 47801/tcp

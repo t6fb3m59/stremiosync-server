@@ -1,6 +1,6 @@
 # Server setup
 
-The StremioSync server is StremioSync's lightweight, low-complexity option for hosting rooms yourself: a single small container, no storage, no configuration beyond an optional password. It runs the rooms itself and is **not end-to-end encrypted**: TLS protects traffic up to your front end, but the server sees names, titles and play/pause in its rooms (never stream links: those, and the debrid keys in them, stay in each member's Stremio). [SECURITY.md](../SECURITY.md) lists what it sees and keeps. Run it only where you trust whoever operates it. If you need end-to-end encryption, use Nostr rooms instead (public relays or your own); see the [plugin's README](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
+The StremioSync server is StremioSync's lightweight, low-complexity option for hosting rooms yourself: a single small container, no storage needed, no configuration beyond an optional password. It runs the rooms itself and is **not end-to-end encrypted**: TLS protects traffic up to your front end, but the server sees names, titles and play/pause in its rooms (never stream links: those, and the debrid keys in them, stay in each member's Stremio). [SECURITY.md](../SECURITY.md) lists what it sees and keeps. Run it only where you trust whoever operates it. If you need end-to-end encryption, use Nostr rooms instead (public relays or your own); see the [plugin's README](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
 
 The server serves **plain HTTP + WebSocket on port 47801** (`/ws` for the plugin, `/health` for checks) and nothing else. TLS, reverse proxying, port forwarding and DNS are up to you.
 
@@ -17,7 +17,16 @@ docker build -t stremiosync .
 docker run -d --name stremiosync --restart unless-stopped -p 47801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
 ```
 
-**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. With [Keel](https://keel.sh) installed, `--set autoUpdate.keel=true` keeps the server on the newest 1.x image (checked every 5 minutes; `autoUpdate.schedule` changes that). Each update restarts the server, which ends open rooms.
+**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. With [Keel](https://keel.sh) installed, `--set autoUpdate.keel=true` keeps the server on the newest 1.x image (checked every 5 minutes; `autoUpdate.schedule` changes that). Each update restarts the server; with auto-update on, the chart also turns on `roomSnapshot` (a small volume where the rooms are saved on shutdown and loaded on start), so viewers are back in their rooms a moment later. `roomSnapshot.enabled=false` turns that off, `true` turns it on without auto-update.
+
+## Keeping rooms through restarts
+
+The server keeps everything in memory, which is what keeps it fast, and nothing is stored. A restart or update would end every room, so the server can hand its rooms to the next start instead: with `STREMIOSYNC_STATE_FILE` set (or the chart's `roomSnapshot`), it saves them on shutdown, tells the viewers it's restarting, and the next start loads them. Viewers keep playing meanwhile and are back in the same room, with the same host, a moment after the server is up.
+
+The snapshot only bridges one restart. It's written only when someone is connected, read once on start, and deleted as soon as it's loaded. One that can't be used (older than 5 minutes, damaged, or from another release) is dropped with a line in the log, and its viewers see their room closed, as after a restart without snapshots. A restored room nobody returns to within a minute closes quietly.
+
+> [!WARNING]
+> Saving and loading take time in proportion to the viewers on the server, and viewers wait through both. Measured with every name and title at its longest: about 0.5 s at the default limits (10,000 rooms × 24 people = 240,000 viewers), 2 s at a million, and about 7 s at three million. If you raise the limits for a larger public server, snapshots slow restarts down more and more, and past about 2 million viewers the save may not finish before Docker (10 s) or Kubernetes (30 s by default) stops the container. Leave snapshots off for a server that large.
 
 ## Putting TLS in front: examples
 

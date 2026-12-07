@@ -29,3 +29,12 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- include "stremiosync.fullname" . -}}
 {{- end -}}
 {{- end -}}
+
+{{/* "true" when rooms are saved across restarts: roomSnapshot.enabled, or by default with autoUpdate.keel */}}
+{{- define "stremiosync.snapshot" -}}
+{{- if kindIs "invalid" .Values.roomSnapshot.enabled -}}
+{{- .Values.autoUpdate.keel | toString -}}
+{{- else -}}
+{{- .Values.roomSnapshot.enabled | toString -}}
+{{- end -}}
+{{- end -}}

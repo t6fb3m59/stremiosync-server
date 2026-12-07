@@ -111,6 +111,8 @@ pub(crate) struct Member {
     pub out: Outlet,
     /// A closed connection keeps its slot for a moment.
     pub connected: bool,
+    /// Loaded from a snapshot and not back yet: keeps the slot for RESTORE_GRACE_MS.
+    pub restored: bool,
     pub last_seen: i64,
     pub key: String,
     pub in_player: bool,
@@ -158,6 +160,8 @@ pub(crate) struct Room {
     pub last_view: Option<RoomView>,
     pub empty_since: Option<i64>,
     pub host_gone_since: Option<i64>,
+    /// Loaded from a snapshot, nobody back yet: closes as soon as the saved slots expire.
+    pub restored: bool,
 }
 
 /// 0 under 0.15 s, else tenths, so tiny changes don't churn the view.
@@ -198,6 +202,7 @@ impl Room {
             last_view: None,
             empty_since: None,
             host_gone_since: None,
+            restored: false,
         }
     }
 

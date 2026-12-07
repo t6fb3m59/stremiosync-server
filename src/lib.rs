@@ -6,6 +6,7 @@ pub mod clock;
 pub mod hub;
 
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -58,6 +59,8 @@ const MAX_PENDING: usize = 256;
 pub struct Config {
     pub password: String,
     pub limits: Limits,
+    /// Rooms are saved here on shutdown (when anyone is connected) and loaded on start.
+    pub state_file: Option<PathBuf>,
     /// Extra allowed browser origins, on top of [`DEFAULT_ORIGINS`]. `*` allows any.
     pub extra_origins: Vec<String>,
 }
@@ -98,6 +101,21 @@ pub async fn serve(
         origins,
         pending: AtomicUsize::new(0),
     });
+    if let Some(path) = &config.state_file {
+        load_rooms(&app.hub, path);
+    }
+    let shutdown = {
+        let app = app.clone();
+        async move {
+            shutdown.await;
+            // with the rooms saved, tell everyone to come back soon; let the notice go out before closing
+            if config.state_file.as_deref().is_some_and(|p| save_rooms(&app.hub, p)) {
+                app.hub.restarting();
+                sleep(Duration::from_millis(200)).await;
+            }
+            app.hub.close_all();
+        }
+    };
 
     let ticker = {
         let app = app.clone();
@@ -124,6 +142,64 @@ pub async fn serve(
         .await;
     ticker.abort();
     res
+}
+
+fn load_rooms(hub: &Hub, path: &Path) {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            warn!("can't read the saved rooms in {}: {e}", path.display());
+            return;
+        }
+    };
+    let started = Instant::now();
+    match hub.restore(&bytes, now_ms()) {
+        Ok(n) => info!("restored {n} rooms in {} ms", started.elapsed().as_millis()),
+        Err(e) => warn!("saved rooms not restored: {e}"),
+    }
+    // used once: rooms change from here on, and nothing stays on disk longer than needed
+    if let Err(e) = std::fs::remove_file(path) {
+        warn!("can't remove {}: {e}", path.display());
+    }
+}
+
+/// True when saved.
+fn save_rooms(hub: &Hub, path: &Path) -> bool {
+    let started = Instant::now();
+    let Some(bytes) = hub.snapshot(now_ms()) else {
+        info!("nobody connected: rooms not saved");
+        return false;
+    };
+    let tmp = path.with_extension("tmp");
+    let written = write_private(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
+    match written {
+        Ok(()) => {
+            info!(
+                "saved {} rooms ({} KB) in {} ms",
+                hub.room_count(),
+                bytes.len() / 1024,
+                started.elapsed().as_millis()
+            );
+            true
+        }
+        Err(e) => {
+            warn!("can't save the rooms to {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// Readable by the server's user only: it holds room codes and names.
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    f.sync_all()
 }
 
 async fn root() -> String {

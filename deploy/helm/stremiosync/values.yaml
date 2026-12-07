@@ -14,6 +14,13 @@ autoUpdate:
   policy: minor               # minor: any 1.x, never 2.0; patch: 1.0.x only
   schedule: "@every 5m"       # how often Keel checks for a new image
 
+# Save the rooms on shutdown and load them on start, so viewers stay in their rooms through a restart or update
+# (a few MB at most, in a small volume). Unset: on when autoUpdate.keel is on. true/false overrides.
+roomSnapshot:
+  enabled: null
+  size: 128Mi
+  storageClass: ""            # empty: the cluster's default
+
 # Server password, asked once in the plugin. Recommended when exposed.
 password:
   value: ""                   # stored in a Secret created by the chart

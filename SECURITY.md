@@ -6,7 +6,7 @@ Report security issues as normal [GitHub issues](../../issues) on this repositor
 
 ## Privacy model of the server
 
-The server is trusted by whoever uses it. It isn't end-to-end encrypted: it sees display names, profile picture numbers, what is being watched and when, playback positions, source fingerprints and IP addresses. It stores nothing on disk; rooms live in memory and close 10 minutes after they're empty. Use Nostr rooms for privacy from the operator.
+The server is trusted by whoever uses it. It isn't end-to-end encrypted: it sees display names, profile picture numbers, what is being watched and when, playback positions, source fingerprints and IP addresses. By default it stores nothing on disk; rooms live in memory and close 10 minutes after they're empty. With `STREMIOSYNC_STATE_FILE` set, it saves the rooms on shutdown, when anyone is connected: room codes and settings, members' display names, picture numbers and public ids, what is playing, positions and source fingerprints (never passwords, secret ids or stream links). The file is readable only by the server's user and deleted as soon as the next start has loaded it. Use Nostr rooms for privacy from the operator.
 
 What the server is built not to learn or keep:
 
