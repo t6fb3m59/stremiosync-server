@@ -48,7 +48,7 @@ helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n media --create-na
   --set password.value=change-me --set autoUpdate.keel=true
 ```
 
-It follows new 1.x releases and keeps viewers in their rooms through each update; see [automatic updates](docs/server-setup.md#automatic-updates).
+It follows every new release and keeps viewers in their rooms through each update; see [automatic updates](docs/server-setup.md#automatic-updates) to choose which releases.
 
 The chart exposes the HTTP port through a Service (`ClusterIP` by default, or `NodePort`/`LoadBalancer`) and can add an Ingress.
 

@@ -21,9 +21,9 @@ It runs as a single instance: rooms are in memory, so a restart ends them unless
 
 ## Automatic updates
 
-With [Keel](https://keel.sh) in the cluster, `--set autoUpdate.keel=true` lets Keel update the server on its own: it checks for a new image every 5 minutes (`autoUpdate.schedule`) and moves to the newest 1.x release.
+With [Keel](https://keel.sh) in the cluster, `--set autoUpdate.keel=true` lets Keel update the server on its own: it checks for a new image every 5 minutes (`autoUpdate.schedule`) and moves to the newest release.
 
-- **Not to 2.0:** a new major version is where the room protocol may change, and a server on a newer protocol refuses plugins on the old one. An automatic move to 2.0 would put every viewer out of their room with "update the plugin". Make that update yourself, once your viewers have the matching plugin. `autoUpdate.policy=patch` limits updates to 1.0.x; `major` follows every release, 2.0 included, if you accept that.
+- **Major versions too, by default:** a new major version (2.0) is where the room protocol may change, and a server on a newer protocol refuses plugins on the old one: until your viewers update the plugin, they're put out of their rooms with "update the plugin", and the rooms aren't kept through that update. To make major updates yourself, once your viewers have the matching plugin, set `autoUpdate.policy=minor` (stays on 1.x) or `patch` (stays on 1.0.x).
 - **Rooms survive the update:** with auto-updates on, the chart also turns on `roomSnapshot`, a small volume (`roomSnapshot.size`, 128 Mi) where the rooms are [saved on shutdown and loaded on start](#keeping-rooms-through-restarts), so viewers are back in their room a moment after each update. It needs a default StorageClass (or `roomSnapshot.storageClass`). `roomSnapshot.enabled=false` turns it off; `true` turns it on without auto-updates.
 - **The chart itself:** Keel updates the image only. A new chart version is still a `helm upgrade`; set `image.tag` to the version you upgrade to, or leave it empty to follow the chart.
 
