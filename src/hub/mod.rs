@@ -187,10 +187,11 @@ pub fn norm_code(s: &str) -> String {
         .to_uppercase()
 }
 
-/// Truncates to `max` bytes on a char boundary.
+/// Drops control characters (never in a real title or key) and truncates to `max` bytes on a char boundary.
 pub fn clamp_str(s: &str, max: usize) -> String {
+    let s: String = s.chars().filter(|c| !c.is_control()).collect();
     if s.len() <= max {
-        return s.to_string();
+        return s;
     }
     let mut end = max;
     while !s.is_char_boundary(end) {

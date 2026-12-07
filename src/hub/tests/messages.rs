@@ -61,6 +61,7 @@ fn room_codes() {
 #[test]
 fn clamping() {
     assert_eq!(clamp_str("héllo", 2), "h"); // never splits a character
+    assert_eq!(clamp_str("a\u{1}b\nc", 10), "abc");
     assert_eq!(clamp_name("  \u{7}  "), "Guest");
     assert_eq!(clamp_name(&"x".repeat(40)).len(), 24);
     assert_eq!(clamp_pos(f64::NAN), 0.0);
