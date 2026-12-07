@@ -365,10 +365,12 @@ impl Room {
 
     /// "Wait for everyone": hold the new play until everyone has loaded. `fresh`: a new title.
     /// Alone, the room always waits for your own player, so loading doesn't leave you behind.
+    /// A play from a pause always waits for whoever is still loading the spot.
     /// Returns whether the room holds.
     pub fn begin_hold(&mut self, old: &PlayState, fresh: bool, now: i64) -> bool {
         let alone = self.members.len() <= 1;
-        if self.state.paused || !(self.wait || alone) {
+        let from_pause = old.paused && !fresh;
+        if self.state.paused || !(self.wait || alone || from_pause) {
             return false;
         }
         let pos = clamp_pos(self.state.expected(now));

@@ -416,9 +416,16 @@ fn pausing_during_a_catch_up_wait_ends_it() {
         (Some("pause"), Some(true))
     );
     assert!(st["state"].get("hold").is_none() && st["state"].get("catchup").is_none());
-    // play again: everyone re-aligned, nobody excused: someone still behind is waited for again
+    // play again: nobody excused. The guest isn't at the spot yet, so the play waits for them first
     send(&hub, &host, r#"{"t":"play","pos":17,"at":10000}"#, 10_000);
-    status_at(&hub, &guest, 10.0, false, None, 12_000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["state"]["hold"], true);
+    assert_eq!(st["waiting"], json!([guest.id.clone()]));
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    status_at(&hub, &guest, 17.0, true, Some(seq), 10_500);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+    // falling behind again later: waited for again
+    status_at(&hub, &guest, 10.0, false, None, 20_000);
     assert_eq!(last_of(&drain(&mut rg), "state")["action"], "catchup");
 }
 
@@ -482,6 +489,137 @@ fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
     let st = last_of(&drain(&mut r), "state");
     assert_eq!(st["state"]["hold"], true);
     assert_eq!(st["waiting"], serde_json::json!([g.id]));
+}
+
+/// "Wait for everyone" off: paused, the host skips to 300 s and has loaded there; the guest is still loading.
+fn skipped_while_paused() -> (
+    Hub,
+    Session,
+    Session,
+    tokio::sync::mpsc::Receiver<axum::extract::ws::Utf8Bytes>,
+    i64,
+) {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"pause","pos":12,"at":2000}"#, 2000);
+    send(&hub, &host, r#"{"t":"seek","pos":300,"at":2100}"#, 2100);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["state"]["paused"].as_bool(), st["state"].get("hold")),
+        (Some(true), None),
+        "a skip while paused doesn't wait by itself"
+    );
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    status_at(&hub, &host, 300.0, true, Some(seq), 2200);
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"buf":true,"pos":300,"at":2200}"#,
+        2200,
+    );
+    drain(&mut rg);
+    (hub, host, guest, rg, seq)
+}
+
+#[test]
+fn a_play_from_a_pause_waits_for_whoever_is_still_loading() {
+    let (hub, host, guest, mut rg, _) = skipped_while_paused();
+    send(&hub, &host, r#"{"t":"play","pos":300,"at":2500}"#, 2500);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (
+            st["state"]["paused"].as_bool(),
+            st["state"]["hold"].as_bool(),
+            st["state"]["pos"].as_f64()
+        ),
+        (Some(true), Some(true), Some(300.0))
+    );
+    assert_eq!(
+        st["waiting"],
+        json!([guest.id.clone()]),
+        "only the guest, not the host who has loaded"
+    );
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    // still loading: still waiting
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"buf":true,"pos":300,"at":3500}"#,
+        3500,
+    );
+    assert!(no_state(&drain(&mut rg)));
+    // loaded: everyone starts together from 300 s
+    status_at(&hub, &guest, 300.0, true, Some(seq), 4000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (
+            st["action"].as_str(),
+            st["state"]["paused"].as_bool(),
+            st["state"]["pos"].as_f64()
+        ),
+        (Some("resume"), Some(false), Some(300.0))
+    );
+    assert_eq!(st["state"]["at"], 4000 + DEFAULT_LEAD);
+}
+
+#[test]
+fn a_play_from_a_pause_with_everyone_loaded_starts_at_once() {
+    let (hub, host, guest, mut rg, seq) = skipped_while_paused();
+    status_at(&hub, &guest, 300.0, true, Some(seq), 2400);
+    drain(&mut rg);
+    send(&hub, &host, r#"{"t":"play","pos":300,"at":2500}"#, 2500);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("play"), Some(false))
+    );
+    assert!(st["state"].get("hold").is_none());
+    // a plain pause and play, nobody skipping: no wait either
+    send(&hub, &host, r#"{"t":"pause","pos":303,"at":5500}"#, 5500);
+    status_at(&hub, &guest, 303.1, true, None, 5600);
+    status_at(&hub, &host, 303.0, true, None, 5600);
+    drain(&mut rg);
+    send(&hub, &host, r#"{"t":"play","pos":303,"at":6000}"#, 6000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "play");
+}
+
+#[test]
+fn a_wait_after_a_paused_skip_moves_with_another_skip_and_can_be_skipped() {
+    let (hub, host, guest, mut rg, _) = skipped_while_paused();
+    send(&hub, &host, r#"{"t":"play","pos":300,"at":2500}"#, 2500);
+    drain(&mut rg);
+    // skipping again while waiting: waits at the new spot, for everyone who has to load it
+    send(&hub, &guest, r#"{"t":"seek","pos":500,"at":3000}"#, 3000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["state"]["pos"].as_f64(), st["state"]["hold"].as_bool()),
+        (Some(500.0), Some(true))
+    );
+    // Start now: plays without them
+    send(&hub, &host, r#"{"t":"go"}"#, 3200);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (
+            st["action"].as_str(),
+            st["state"]["paused"].as_bool(),
+            st["state"]["pos"].as_f64()
+        ),
+        (Some("resume"), Some(false), Some(500.0))
+    );
+}
+
+#[test]
+fn a_wait_after_a_paused_skip_has_a_time_limit() {
+    let (hub, host, _guest, mut rg, _) = skipped_while_paused();
+    send(&hub, &host, r#"{"t":"play","pos":300,"at":2500}"#, 2500);
+    drain(&mut rg);
+    hub.tick(2500 + HOLD_MAX_MS - 100);
+    assert!(no_state(&drain(&mut rg)));
+    hub.tick(2500 + HOLD_MAX_MS + 100);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("resume"), Some(false))
+    );
 }
 
 #[test]
