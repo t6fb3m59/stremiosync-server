@@ -46,7 +46,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ needs.check.outputs.image }}
           # 1.2.3 → 1.2.3, 1.2, 1, latest. Pre-releases (1.2.3-rc.1) get only their own tag.
