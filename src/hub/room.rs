@@ -120,6 +120,8 @@ pub(crate) struct Member {
     pub paused: bool,
     pub buf: bool,
     pub drift: Option<f64>,
+    /// The room's `seq` when `drift` was measured. Not saved: -1 after a restore.
+    pub drift_seq: i64,
     pub avatar: Option<Value>,
     /// In the player on the room's title.
     pub watching: bool,
@@ -159,6 +161,8 @@ pub(crate) struct Room {
     pub excused: Vec<String>,
     pub hold: Option<Hold>,
     pub state: PlayState,
+    /// The `seq` of the room's last jump (a skip or a new title). Not saved.
+    pub moved_seq: i64,
     pub media: Media,
     pub members: HashMap<String, Member>,
     pub dirty: bool,
@@ -169,14 +173,14 @@ pub(crate) struct Room {
     pub restored: bool,
 }
 
-/// 0 under 0.15 s, else tenths, so tiny changes don't churn the view.
 impl Member {
-    /// Their last status shows them loaded within a second of the room's position.
-    fn loaded_at_spot(&self) -> bool {
-        self.drift.is_some_and(|d| d.abs() < SAME_SPOT_S) && !self.buf
+    /// Their last status, sent since the room's last jump, shows them loaded within a second of its position.
+    fn loaded_at_spot(&self, moved_seq: i64) -> bool {
+        self.drift_seq >= moved_seq && self.drift.is_some_and(|d| d.abs() < SAME_SPOT_S) && !self.buf
     }
 }
 
+/// 0 under 0.15 s, else tenths, so tiny changes don't churn the view.
 fn shown_drift(d: f64) -> f64 {
     if d.abs() < 0.15 { 0.0 } else { (d * 10.0).round() / 10.0 }
 }
@@ -196,6 +200,7 @@ impl Room {
             excused: Vec::new(),
             hold: None,
             state: PlayState::new(now),
+            moved_seq: 0,
             media: Media::default(),
             members: HashMap::new(),
             dirty: true,
@@ -363,6 +368,13 @@ impl Room {
         self.broadcast_state("away", name, now);
     }
 
+    /// After a change from `old`: a jump makes everyone's last status stale for "loaded here".
+    pub fn note_jump(&mut self, old: &PlayState, now: i64) {
+        if (self.state.pos - old.expected(now)).abs() >= SAME_SPOT_S {
+            self.moved_seq = self.state.seq;
+        }
+    }
+
     /// "Wait for everyone": hold the new play until everyone has loaded. `fresh`: a new title.
     /// Alone, the room always waits for your own player, so loading doesn't leave you behind.
     /// A play from a pause always waits for whoever is still loading the spot.
@@ -381,7 +393,7 @@ impl Room {
             // a new title waits for everyone in a player; otherwise those watching. Pickers too.
             .filter(|m| m.picking || if fresh { m.in_player } else { m.watching })
             // a play where the room already was doesn't wait for those loaded there
-            .filter(|m| !(same_spot && (m.ready_seq == old.seq || m.loaded_at_spot())))
+            .filter(|m| !(same_spot && (m.ready_seq == old.seq || m.loaded_at_spot(self.moved_seq))))
             .map(|m| (m.order, m.id.clone()))
             .collect();
         let others = self.members.len() > 1;

@@ -225,6 +225,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
             hold: s.held,
             catchup: s.catchup,
         },
+        moved_seq: s.seq,
         media: Media {
             key: s.key.into_owned(),
             title: s.title.into_owned(),
@@ -249,6 +250,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     paused: m.paused,
                     buf: m.buf,
                     drift: m.drift,
+                    drift_seq: -1,
                     avatar: avatar_value(m.avatar),
                     watching: m.watching,
                     dur: m.dur,

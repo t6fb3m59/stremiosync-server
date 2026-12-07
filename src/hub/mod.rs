@@ -594,6 +594,7 @@ impl Hub {
                         paused: false,
                         buf: false,
                         drift: None,
+                        drift_seq: -1,
                         avatar,
                         watching: false,
                         dur: 0.0,
@@ -699,6 +700,7 @@ impl Hub {
                         hold: false,
                         catchup: false,
                     };
+                    room.moved_seq = room.state.seq;
                     // whoever is on the new title is watching
                     let new_key = room.media.key.clone();
                     for x in room.members.values_mut() {
@@ -748,6 +750,7 @@ impl Hub {
                 }
                 m.drift = (st_msg.in_player && !m.key.is_empty() && m.key == room.media.key && st_msg.pos.is_finite())
                     .then(|| clamp_pos(st_msg.pos) - room.state.expected(at));
+                m.drift_seq = room.state.seq;
                 let watching = m.in_player && !m.key.is_empty() && m.key == room.media.key;
                 if watching && st_msg.dur.is_finite() && st_msg.dur > 0.0 {
                     m.dur = clamp_pos(st_msg.dur);
@@ -925,11 +928,13 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         client_time(p.at, now)
     };
     room.state.seq += 1;
+    room.note_jump(&old, now);
     // their last status may predate a skip
     if t == "play"
         && let Some(m) = room.members.get_mut(id)
     {
         m.drift = Some(0.0);
+        m.drift_seq = room.state.seq;
     }
     if !(t == "play" && held) {
         room.begin_hold(&old, false, now);

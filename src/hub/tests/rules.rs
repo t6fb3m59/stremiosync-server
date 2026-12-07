@@ -721,3 +721,33 @@ fn a_skip_during_a_wait_keeps_waiting_for_whoever_is_picking_a_source() {
     hub.tick(5000);
     assert!(no_state(&drain(&mut rh)) || hub.lock().rooms[&h.code].hold.is_some());
 }
+
+#[test]
+fn a_status_from_before_a_skip_doesnt_count_as_loaded_there() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"pause","pos":12,"at":2000}"#, 2000);
+    // the guest reports in, paused and loaded at 12 s
+    status_at(&hub, &guest, 12.0, true, None, 2050);
+    send(&hub, &host, r#"{"t":"seek","pos":300,"at":2100}"#, 2100);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64().unwrap();
+    status_at(&hub, &host, 300.0, true, Some(seq), 2200);
+    // the host plays before the guest's next status
+    send(&hub, &host, r#"{"t":"play","pos":300,"at":2300}"#, 2300);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["state"]["hold"].as_bool(), Some(true));
+    assert_eq!(st["waiting"], json!([guest.id.clone()]));
+}
+
+#[test]
+fn a_quick_pause_and_play_doesnt_wait_for_statuses_from_before_the_pause() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    status_at(&hub, &guest, 11.0, false, None, 2000);
+    status_at(&hub, &host, 11.0, false, None, 2000);
+    send(&hub, &host, r#"{"t":"pause","pos":11.3,"at":2300}"#, 2300);
+    send(&hub, &host, r#"{"t":"play","pos":11.3,"at":2600}"#, 2600);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("play"), Some(false))
+    );
+}
