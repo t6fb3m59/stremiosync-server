@@ -2,20 +2,22 @@
 
 The StremioSync server is StremioSync's lightweight, low-complexity option for hosting rooms yourself: a single small container, no storage needed, no configuration beyond an optional password. It runs the rooms itself and is **not end-to-end encrypted**: TLS protects traffic up to your front end, but the server sees names, titles and play/pause in its rooms (never stream links: those, and the debrid keys in them, stay in each member's Stremio). [SECURITY.md](../SECURITY.md) lists what it sees and keeps. Run it only where you trust whoever operates it. If you need end-to-end encryption, use Nostr rooms instead (public relays or your own); see the [plugin's README](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
 
-The server serves **plain HTTP + WebSocket on port 47801** (`/ws` for the plugin, `/health` for checks) and nothing else. TLS, reverse proxying, port forwarding and DNS are up to you; see [TLS in front](#tls-in-front).
+The server serves **plain HTTP + WebSocket** (`/ws` for the plugin, `/health` for checks) and nothing else. It listens on 47801 inside its container; every setup below publishes it as **port 30801**, so your reverse proxy points at 30801 whichever you use. TLS, reverse proxying, port forwarding and DNS are up to you; see [TLS in front](#tls-in-front).
 
 ## Running it
 
-**Docker Compose:** `docker compose up -d --build` publishes `47801`. Set `STREMIOSYNC_PASSWORD` in `docker-compose.yml`.
+**Docker Compose:** `docker compose up -d --build` publishes port `30801` on this machine only (`127.0.0.1`), for a reverse proxy on the same machine; drop `127.0.0.1:` in `docker-compose.yml` if your proxy runs elsewhere. Set `STREMIOSYNC_PASSWORD` there too.
 
 **Plain Docker:**
 
 ```sh
 docker build -t stremiosync .
-docker run -d --name stremiosync --restart unless-stopped -p 47801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
+docker run -d --name stremiosync --restart unless-stopped -p 127.0.0.1:30801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
 ```
 
-**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. For updates without you, see [automatic updates](#automatic-updates).
+As with Compose, `127.0.0.1:` keeps the plain HTTP port to this machine; drop it if your proxy runs elsewhere.
+
+**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). For a reverse proxy outside the cluster, a fixed node port is simplest: `--set service.type=NodePort --set service.nodePort=30801` (any free port from 30000 to 32767), then point the proxy at `http://<node-ip>:30801` (the node's address, even when the proxy runs on that node). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. For updates without you, see [automatic updates](#automatic-updates).
 
 It runs as a single instance: rooms are in memory, so a restart ends them unless [snapshots](#keeping-rooms-through-restarts) are on.
 
@@ -55,15 +57,15 @@ The snapshot only bridges one restart. It's written only when someone is connect
 ## TLS in front
 
 ```
- Stremio Enhanced + plugin ══ wss:// ══ your TLS (reverse proxy, tunnel, …) ── http://server:47801
+ Stremio Enhanced + plugin ══ wss:// ══ your TLS (reverse proxy, tunnel, …) ── http://server:30801
 ```
 
-Stremio Enhanced runs on `https://web.stremio.com`, so Chromium only lets the plugin connect with **`wss://` and a certificate it trusts**. Plain `ws://` works only for `127.0.0.1`, and self-signed certificates are rejected without a prompt. Terminate TLS for the address your viewers will use and forward everything, including WebSocket upgrades, to `http://<server>:47801`. Viewers enter that HTTPS address.
+Stremio Enhanced runs on `https://web.stremio.com`, so Chromium only lets the plugin connect with **`wss://` and a certificate it trusts**. Plain `ws://` works only for `127.0.0.1`, and self-signed certificates are rejected without a prompt. Terminate TLS for the address your viewers will use and forward everything, including WebSocket upgrades, to port 30801: `127.0.0.1:30801` with Docker on the same machine, `<node-ip>:30801` with Kubernetes. Viewers enter that HTTPS address.
 
 **Caddy (domain):**
 ```
 watch.example.org {
-	reverse_proxy 127.0.0.1:47801
+	reverse_proxy 127.0.0.1:30801
 }
 ```
 
@@ -75,7 +77,7 @@ watch.example.org {
 			profile shortlived
 		}
 	}
-	reverse_proxy 127.0.0.1:47801
+	reverse_proxy 127.0.0.1:30801
 }
 ```
 
@@ -113,7 +115,7 @@ server {
     limit_req  zone=ss_req burst=20 nodelay;  # connects and health checks; WebSocket messages aren't requests
 
     location / {
-        proxy_pass http://127.0.0.1:47801;
+        proxy_pass http://127.0.0.1:30801;   # Kubernetes: http://<node-ip>:30801
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header Upgrade $http_upgrade;
@@ -125,7 +127,7 @@ server {
 }
 ```
 
-**Tailscale (no open ports):** `tailscale serve --bg 47801` on the server, then viewers on your tailnet use `yourbox.your-tailnet.ts.net`.
+**Tailscale (no open ports):** `tailscale serve --bg 30801` on the server, then viewers on your tailnet use `yourbox.your-tailnet.ts.net`.
 
 **Kubernetes:** point your existing Ingress / Gateway / LoadBalancer TLS at the Service port 47801 (WebSocket support on, with long idle timeouts), or turn on the chart's Ingress. With ingress-nginx it comes with the settings above (hour-long timeouts, HTTPS redirect, per-address limits, a 64 KB body cap; `ingress.nginxDefaults=false` for other controllers):
 ```sh

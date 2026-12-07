@@ -28,7 +28,7 @@ The server is **not end-to-end encrypted**: it sees names, titles and play/pause
 git clone https://github.com/t6fb3m59/stremiosync-server && cd stremiosync-server
 # optional: set STREMIOSYNC_PASSWORD in docker-compose.yml
 docker compose up -d --build
-curl http://localhost:47801/health
+curl http://localhost:30801/health
 ```
 
 The published image is `docker.io/logicalkarma/stremiosync`.
@@ -54,7 +54,7 @@ The chart exposes the HTTP port through a Service (`ClusterIP` by default, or `N
 
 ## Next steps
 
-- **Put TLS in front.** The plugin only connects over `wss://` with a certificate the browser trusts, so the server needs a reverse proxy or tunnel that terminates TLS and forwards to port 47801. The [setup guide](docs/server-setup.md#tls-in-front) has examples for Caddy, nginx, Tailscale and Kubernetes.
+- **Put TLS in front.** The plugin only connects over `wss://` with a certificate the browser trusts, so the server needs a reverse proxy or tunnel that terminates TLS and forwards to port 30801. The [setup guide](docs/server-setup.md#tls-in-front) has examples for Caddy, nginx, Tailscale and Kubernetes.
 - **Adjust the settings** if you need to: the password, room and message limits, and keeping rooms through restarts are all in [Configuration](docs/server-setup.md#configuration).
 
 ## Connecting the plugin
