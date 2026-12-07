@@ -56,7 +56,7 @@ jobs:
             type=semver,pattern={{major}}
           flavor: latest=auto
       # The build stage cross-compiles with xx, so no QEMU is needed.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7
