@@ -2,8 +2,8 @@ apiVersion: v2
 name: stremiosync
 description: StremioSync server - watch-together rooms for the StremioSync Stremio Enhanced plugin. Plain HTTP/WebSocket on one port, with an optional Ingress.
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 1.0.1
+appVersion: "1.0.1"
 maintainers:
   - name: LogicalKarma
 keywords: [stremio, watch-together, websocket]
