@@ -1,0 +1,18 @@
+StremioSync server {{ .Chart.AppVersion }} is deployed as {{ include "stremiosync.fullname" . }}.
+
+It serves plain HTTP + WebSocket on Service port {{ .Values.service.port }} ({{ .Values.service.type }}).
+Health: GET /health   WebSocket: /ws
+
+{{- if .Values.ingress.enabled }}
+Ingress: {{ range .Values.ingress.hosts }}https://{{ .host }} {{ end }}
+{{- if not .Values.ingress.tls }}
+NOTE: ingress.tls is empty: the plugin only connects over wss:// with a certificate it trusts.
+{{- end }}
+{{- else }}
+Put your own TLS in front of it (or enable the chart's Ingress): the Stremio plugin only connects over
+wss:// with a certificate it trusts, then viewers enter that HTTPS address as the server.
+{{- end }}
+{{- if not (or .Values.password.value .Values.password.existingSecret) }}
+
+NOTE: no server password is set; anyone who can reach the port can open rooms.
+{{- end }}

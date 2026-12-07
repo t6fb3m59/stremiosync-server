@@ -1,0 +1,36 @@
+name: Bug report
+description: The server doesn't start, connect or behave as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security issue? File it here too, with "Security:" at the start of the title. Leave out room codes, invites and server passwords. See [SECURITY.md](../blob/main/SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Server version (`curl https://your-server/health`), plugin version, and how it's run (image tag, OS).
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: How is the server run?
+      options:
+        - Docker / Compose
+        - Helm / Kubernetes
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server logs
+      description: "`docker compose logs stremiosync` or `kubectl logs …` around the problem. They contain no names or IP addresses; remove anything else you'd rather not share. Problems with sync itself belong in the [plugin's repository](https://github.com/t6fb3m59/stremiosync-plugin/issues)."
+      render: text

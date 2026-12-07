@@ -1,0 +1,585 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The room rules: pause when someone drops out, wait for everyone to load, max time difference.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::hub::{HOLD_MAX_MS, OFFLINE_MS};
+
+// ---------------------------------------------------------------- pause when someone drops out
+
+#[test]
+fn host_leaving_the_player_pauses_the_room() {
+    let (hub, host, _guest, mut rg) = watching_room("anyone");
+    drain(&mut rg);
+    send(&hub, &host, r#"{"t":"media","key":""}"#, 4000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["action"], "away");
+    assert_eq!(st["state"]["paused"], true);
+    assert_eq!(st["state"]["pos"], 13.0); // where playback had got to
+}
+
+#[test]
+fn pause_when_someone_drops_out() {
+    // anyone: a guest leaving the player pauses everyone, where playback had got to
+    let (hub, _host, guest, mut rg) = watching_room("anyone");
+    drain(&mut rg);
+    send(&hub, &guest, r#"{"t":"status","key":"","inPlayer":false}"#, 4000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["by"].as_str(), st["state"]["pos"].as_f64()),
+        (Some("away"), Some("Gus"), Some(13.0))
+    );
+    // host: only the host counts
+    let (hub, host, guest, mut rg) = watching_room("host");
+    drain(&mut rg);
+    send(&hub, &guest, r#"{"t":"status","key":"","inPlayer":false}"#, 4000);
+    assert!(no_state(&drain(&mut rg)));
+    send(&hub, &host, r#"{"t":"media","key":""}"#, 5000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "away");
+    // off: nobody does
+    let (hub, host, _guest, mut rg) = watching_room("off");
+    drain(&mut rg);
+    send(&hub, &host, r#"{"t":"media","key":""}"#, 4000);
+    assert!(no_state(&drain(&mut rg)));
+}
+
+#[test]
+fn dropping_out_by_going_silent_or_leaving() {
+    // gone silent while watching (crash, frozen app, lost network): paused after OFFLINE_MS
+    let (hub, host, _guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"ping"}"#, 1000 + OFFLINE_MS);
+    drain(&mut rg);
+    hub.tick(1000 + OFFLINE_MS);
+    assert!(no_state(&drain(&mut rg)));
+    hub.tick(1001 + OFFLINE_MS);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["action"], "away");
+    // paused where the room was when the guest was last heard from (at 1 s: 10 s in), not 3 s later
+    assert_eq!(st["state"]["pos"], 10.0);
+
+    // leaving on purpose while watching
+    let (hub, host, guest, _rg) = watching_room("anyone");
+    let (_o, mut ro) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"oooooooo"}}"#, host.code),
+        2000,
+    );
+    drain(&mut ro);
+    send(&hub, &guest, r#"{"t":"bye"}"#, 3000);
+    assert_eq!(last_of(&drain(&mut ro), "state")["action"], "away");
+}
+
+#[test]
+fn no_rewind_past_someone_elses_change() {
+    let (hub, host, _guest, mut rg) = watching_room("anyone");
+    // the guest goes silent at 1 s; at 2 s the host seeks to 100 s
+    send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    send(&hub, &host, r#"{"t":"ping"}"#, 1000 + OFFLINE_MS);
+    drain(&mut rg);
+    hub.tick(1001 + OFFLINE_MS);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["action"], "away");
+    // paused where it is (100 s + 2.001 s since the seek), not rewound to before the host's seek
+    assert_eq!(st["state"]["pos"], 102.001);
+}
+
+#[test]
+fn finishing_the_title_is_not_dropping_out() {
+    // the guest's player reports a 60 s title; at 13 s in, leaving is still a dropout
+    let (hub, _host, guest, mut rg) = watching_room("anyone");
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":11,"dur":60,"at":2000}"#,
+        2000,
+    );
+    drain(&mut rg);
+    send(&hub, &guest, r#"{"t":"status","key":"","inPlayer":false}"#, 4000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "away");
+    // a 20 s title: leaving at 13 s (the last 10 s) is finishing it
+    let (hub, _host, guest, mut rg) = watching_room("anyone");
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":11,"dur":20,"at":2000}"#,
+        2000,
+    );
+    drain(&mut rg);
+    send(&hub, &guest, r#"{"t":"status","key":"tt2","inPlayer":true}"#, 4000);
+    assert!(no_state(&drain(&mut rg)), "the room was paused");
+}
+
+#[test]
+fn people_who_never_watched_dont_pause_anything() {
+    let (hub, host, _guest, mut rg) = watching_room("anyone");
+    // someone joins and leaves without ever opening the stream
+    let (late, _) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"nnnnnnnn"}}"#, host.code),
+        2000,
+    );
+    send(&hub, &late, r#"{"t":"status","key":"","inPlayer":false}"#, 2500);
+    drain(&mut rg);
+    hub.leave(&late, 3000);
+    // and the host starting a new title isn't everyone else "dropping out" of the old one
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":3500}"#,
+        3500,
+    );
+    let states: Vec<Value> = drain(&mut rg).into_iter().filter(|m| m["t"] == "state").collect();
+    assert!(states.iter().all(|m| m["action"] != "away"), "{states:?}");
+    assert_eq!(last_of(&states, "state")["action"], "media");
+}
+
+// ---------------------------------------------------------------- wait for everyone to load
+
+#[test]
+fn waiting_for_everyone_to_load() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    assert_eq!(last_room(&drain(&mut rg))["wait"], true);
+    // a skip while playing: held at the new spot until both players have loaded it
+    send(&hub, &host, r#"{"t":"seek","pos":300,"at":2000}"#, 2000);
+    let msgs = drain(&mut rg);
+    let st = last_of(&msgs, "state");
+    assert_eq!(
+        (
+            st["action"].as_str(),
+            st["state"]["paused"].as_bool(),
+            st["state"]["hold"].as_bool()
+        ),
+        (Some("seek"), Some(true), Some(true))
+    );
+    assert_eq!(st["state"]["pos"], 300.0);
+    assert_eq!(st["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(last_room(&msgs)["waiting"].as_array().unwrap().len(), 2);
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    status_at(&hub, &host, 300.0, true, Some(seq), 2500);
+    status_at(&hub, &guest, 290.0, true, None, 2900); // still loading
+    assert!(no_state(&drain(&mut rg)));
+    status_at(&hub, &guest, 300.0, true, Some(seq), 2950);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("resume"), Some(false))
+    );
+    assert_eq!(st["state"]["pos"], 300.0); // from where it was held
+    assert_eq!(st["state"]["at"], 2950 + DEFAULT_LEAD); // starting together, a moment ahead
+    assert!(st["state"].get("hold").is_none());
+}
+
+#[test]
+fn waiting_only_for_who_needs_to_load() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    send(&hub, &host, r#"{"t":"pause","pos":12,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64().unwrap();
+    for who in [&host, &guest] {
+        status_at(&hub, who, 12.0, true, Some(seq), 2500);
+    }
+    // play where everyone is already loaded: plays at once
+    send(&hub, &host, r#"{"t":"play","pos":12,"at":2600}"#, 2600);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("play"), Some(false))
+    );
+    let started = st["state"]["at"].as_i64().unwrap();
+    // someone opening the title mid-play is waited for; "go" starts without them
+    let (late, mut rn) = join(
+        &hub,
+        &format!(
+            r#"{{"t":"hello","v":1,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
+            host.code
+        ),
+        3600,
+    );
+    status_at(&hub, &late, 0.0, false, None, 3600);
+    let st = last_of(&drain(&mut rn), "state");
+    assert_eq!(
+        (
+            st["action"].as_str(),
+            st["by"].as_str(),
+            st["state"]["paused"].as_bool()
+        ),
+        (Some("wait"), Some("Nia"), Some(true))
+    );
+    let held = 12.0 + (3600 - started) as f64 / 1000.0;
+    assert!((st["state"]["pos"].as_f64().unwrap() - held).abs() < 1e-9);
+    send(&hub, &guest, r#"{"t":"go"}"#, 4000);
+    let st = last_of(&drain(&mut rn), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("resume"), Some(false))
+    );
+    assert!((st["state"]["pos"].as_f64().unwrap() - held).abs() < 1e-9);
+}
+
+#[test]
+fn waiting_gives_up_and_follows_new_titles() {
+    let (hub, host, _guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    // a new title: everyone in a player is waited for, following the host there
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":2000}"#,
+        2000,
+    );
+    let msgs = drain(&mut rg);
+    assert_eq!(last_of(&msgs, "state")["state"]["hold"], true);
+    assert_eq!(last_room(&msgs)["waiting"].as_array().unwrap().len(), 2);
+    // nobody reports in: after HOLD_MAX_MS the room plays anyway (both keep talking meanwhile)
+    for who in [&host, &_guest] {
+        send(&hub, who, r#"{"t":"ping"}"#, 2000 + HOLD_MAX_MS - 1);
+    }
+    hub.tick(2000 + HOLD_MAX_MS - 1);
+    assert!(no_state(&drain(&mut rg)));
+    hub.tick(2000 + HOLD_MAX_MS + 1);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("resume"), Some(false))
+    );
+}
+
+#[test]
+fn waiting_for_someone_picking_a_source() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    // the guest was browsing when the host started the title; they follow to its page and pick a source
+    send(&hub, &guest, r#"{"t":"status","key":"","inPlayer":false}"#, 1800);
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":2000}"#,
+        2000,
+    );
+    let msgs = drain(&mut rg);
+    let st = last_of(&msgs, "state");
+    assert_eq!(st["state"]["hold"], true);
+    assert_eq!(last_room(&msgs)["waiting"].as_array().unwrap().len(), 1); // the host only, so far
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    // now on the title's page, picking: waited for too
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"pick":true}"#,
+        2200,
+    );
+    hub.tick(2300);
+    assert_eq!(last_room(&drain(&mut rg))["waiting"].as_array().unwrap().len(), 2);
+    send(
+        &hub,
+        &host,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
+        2500,
+    );
+    // still picking after the usual 15 s: still waited for (both keep reporting)
+    let later = 2000 + HOLD_MAX_MS + 5000;
+    send(
+        &hub,
+        &host,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
+        later,
+    );
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"pick":true}"#,
+        later,
+    );
+    hub.tick(later);
+    assert!(no_state(&drain(&mut rg)), "started without the guest");
+    // picked, loaded: everyone starts
+    send(
+        &hub,
+        &guest,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
+        later + 500,
+    );
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+}
+
+// ---------------------------------------------------------------- max time difference
+
+/// watching_room with "max time difference" 5 s.
+fn diff_room() -> (
+    Hub,
+    Session,
+    Session,
+    tokio::sync::mpsc::Receiver<axum::extract::ws::Utf8Bytes>,
+) {
+    let (hub, host, guest, rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"maxDiff","maxDiff":5}"#, 1000);
+    (hub, host, guest, rg)
+}
+
+#[test]
+fn max_time_difference_waits_for_someone_behind() {
+    let (hub, host, guest, mut rg) = diff_room();
+    drain(&mut rg);
+    // 3 s behind: within the max, nothing happens
+    status_at(&hub, &guest, 13.0, false, None, 6_000);
+    assert!(no_state(&drain(&mut rg)));
+    // 7 s behind: the room waits where it is (17 s); the guest is the one waited for and keeps going
+    status_at(&hub, &guest, 10.0, false, None, 8_000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (
+            st["action"].as_str(),
+            st["state"]["paused"].as_bool(),
+            st["state"]["hold"].as_bool(),
+            st["state"]["catchup"].as_bool()
+        ),
+        (Some("catchup"), Some(true), Some(true), Some(true))
+    );
+    assert_eq!(st["state"]["pos"], 17.0);
+    assert_eq!(st["waiting"], json!([guest.id.clone()]));
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    // no time limit: still waiting a minute later (both keep reporting)
+    status_at(&hub, &host, 17.0, true, Some(seq), 68_000);
+    status_at(&hub, &guest, 16.0, false, None, 68_000);
+    hub.tick(68_000);
+    assert!(no_state(&drain(&mut rg)));
+    // the guest arriving at 17 s ends it
+    status_at(&hub, &guest, 17.0, true, Some(seq), 69_000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (
+            st["action"].as_str(),
+            st["state"]["paused"].as_bool(),
+            st["state"]["pos"].as_f64()
+        ),
+        (Some("resume"), Some(false), Some(17.0))
+    );
+    assert!(st["state"].get("catchup").is_none());
+}
+
+#[test]
+fn max_time_difference_not_right_after_a_change_and_off() {
+    let (hub, host, guest, mut rg) = diff_room();
+    send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    drain(&mut rg);
+    // a status from just after the skip (the player may not have moved yet) isn't judged
+    status_at(&hub, &guest, 13.0, false, None, 3_000);
+    assert!(no_state(&drain(&mut rg)));
+    // only the host sets the rule; off means never
+    send(&hub, &guest, r#"{"t":"maxDiff","maxDiff":0}"#, 3_100);
+    status_at(&hub, &guest, 95.0, false, None, 4_000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "catchup");
+    let (hub, host, guest, mut rg) = diff_room();
+    send(&hub, &host, r#"{"t":"maxDiff","maxDiff":0}"#, 2000);
+    drain(&mut rg);
+    status_at(&hub, &guest, 0.0, false, None, 4_000);
+    assert!(no_state(&drain(&mut rg)));
+}
+
+#[test]
+fn start_now_or_play_goes_on_without_them_until_they_are_back() {
+    for how in ["go", "play"] {
+        let (hub, host, guest, mut rg) = diff_room();
+        status_at(&hub, &guest, 10.0, false, None, 8_000); // 7 s behind: waits at 17 s
+        drain(&mut rg);
+        let m = if how == "go" {
+            r#"{"t":"go"}"#.to_string()
+        } else {
+            r#"{"t":"play","pos":17,"at":9000}"#.to_string()
+        };
+        send(&hub, &host, &m, 9_000);
+        let st = last_of(&drain(&mut rg), "state");
+        assert_eq!(st["state"]["paused"], false, "{how}");
+        let start = st["state"]["at"].as_i64().unwrap();
+        let room_at = |now: i64| 17.0 + (now - start) as f64 / 1000.0;
+        // still 7 s behind: excused, so the room doesn't stop again
+        status_at(&hub, &guest, room_at(12_000) - 7.0, false, None, 12_000);
+        assert!(no_state(&drain(&mut rg)), "{how}: stopped again right away");
+        // back within the max, then behind again: waited for again
+        status_at(&hub, &guest, room_at(14_000) - 1.0, false, None, 14_000);
+        status_at(&hub, &guest, room_at(16_000) - 8.0, false, None, 16_000);
+        assert_eq!(last_of(&drain(&mut rg), "state")["action"], "catchup", "{how}");
+    }
+}
+
+#[test]
+fn pausing_during_a_catch_up_wait_ends_it() {
+    let (hub, host, guest, mut rg) = diff_room();
+    status_at(&hub, &guest, 10.0, false, None, 8_000);
+    drain(&mut rg);
+    send(&hub, &host, r#"{"t":"pause","pos":17,"at":9000}"#, 9_000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("pause"), Some(true))
+    );
+    assert!(st["state"].get("hold").is_none() && st["state"].get("catchup").is_none());
+    // play again: everyone re-aligned, nobody excused: someone still behind is waited for again
+    send(&hub, &host, r#"{"t":"play","pos":17,"at":10000}"#, 10_000);
+    status_at(&hub, &guest, 10.0, false, None, 12_000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "catchup");
+}
+
+#[test]
+fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
+    // alone, "wait for everyone" on: skip while paused, load there, then play: it plays at once
+    let hub = Hub::new("");
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":1,"create":true,"wait":true}"#, 0);
+    send(
+        &hub,
+        &s,
+        r#"{"t":"media","key":"tt1","pos":0,"paused":true,"at":100}"#,
+        100,
+    );
+    send(
+        &hub,
+        &s,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"pos":0,"at":200}"#,
+        200,
+    );
+    send(&hub, &s, r#"{"t":"seek","pos":382,"at":300}"#, 300);
+    send(
+        &hub,
+        &s,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"pos":382,"at":350}"#,
+        350,
+    );
+    send(&hub, &s, r#"{"t":"play","pos":382,"at":400}"#, 400);
+    let st = last_of(&drain(&mut r), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("play"), Some(false))
+    );
+    assert!(st["state"].get("hold").is_none_or(|h| h == false), "{st}");
+
+    // with a guest: one who is at the spot with it loaded isn't waited for; one still loading it is
+    let (g, _) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"gggggggg"}}"#, s.code),
+        500,
+    );
+    send(&hub, &s, r#"{"t":"pause","pos":390,"at":1000}"#, 1000);
+    send(
+        &hub,
+        &g,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"pos":390,"at":1100}"#,
+        1100,
+    );
+    drain(&mut r);
+    send(&hub, &s, r#"{"t":"play","pos":390,"at":1200}"#, 1200);
+    assert_eq!(last_of(&drain(&mut r), "state")["state"]["paused"], false);
+    send(&hub, &s, r#"{"t":"pause","pos":391,"at":1300}"#, 1300);
+    send(
+        &hub,
+        &g,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"buf":true,"pos":391,"at":1400}"#,
+        1400,
+    );
+    drain(&mut r);
+    send(&hub, &s, r#"{"t":"play","pos":391,"at":1500}"#, 1500);
+    let st = last_of(&drain(&mut r), "state");
+    assert_eq!(st["state"]["hold"], true);
+    assert_eq!(st["waiting"], serde_json::json!([g.id]));
+}
+
+#[test]
+fn alone_the_room_waits_only_for_your_own_loading() {
+    let hub = Hub::new("");
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":1,"create":true,"wait":true,"maxDiff":5}"#, 0);
+    send(
+        &hub,
+        &s,
+        r#"{"t":"media","key":"tt1","pos":0,"paused":false,"at":100}"#,
+        100,
+    );
+    send(
+        &hub,
+        &s,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":0,"at":200}"#,
+        200,
+    );
+    // a skip while playing: the room waits for your player to load there, then plays
+    send(&hub, &s, r#"{"t":"seek","pos":400,"at":300}"#, 300);
+    let st = last_of(&drain(&mut r), "state");
+    assert_eq!(st["state"]["hold"], true);
+    assert_eq!(st["waiting"], serde_json::json!([s.id]));
+    let seq = st["state"]["seq"].as_i64().unwrap();
+    send(
+        &hub,
+        &s,
+        &format!(r#"{{"t":"status","key":"tt1","inPlayer":true,"paused":true,"pos":400,"rdy":{seq},"at":900}}"#),
+        900,
+    );
+    let st = last_of(&drain(&mut r), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["paused"].as_bool()),
+        (Some("resume"), Some(false))
+    );
+    // far behind the room: no catch-up wait alone
+    send(
+        &hub,
+        &s,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":400,"at":9000}"#,
+        9000,
+    );
+    assert!(no_state(&drain(&mut r)));
+}
+
+#[test]
+fn a_skip_during_a_wait_keeps_waiting_for_whoever_is_picking_a_source() {
+    let hub = Hub::new("");
+    let (h, mut rh) = join(&hub, r#"{"t":"hello","v":1,"create":true,"wait":true}"#, 0);
+    let (g, _) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"gggggggg"}}"#, h.code),
+        0,
+    );
+    send(
+        &hub,
+        &h,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":10,"at":100}"#,
+        100,
+    );
+    send(
+        &hub,
+        &g,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":10,"at":100}"#,
+        100,
+    );
+    // a new title: both waited for; the guest leaves the player for the title page and picks a source
+    send(
+        &hub,
+        &h,
+        r#"{"t":"media","key":"tt2","pos":600,"paused":false,"at":200}"#,
+        200,
+    );
+    send(
+        &hub,
+        &g,
+        r#"{"t":"status","key":"","inPlayer":false,"pick":true,"at":300}"#,
+        300,
+    );
+    drain(&mut rh);
+    // the host skips during the wait: the guest, still picking, is still waited for
+    send(&hub, &h, r#"{"t":"seek","pos":900,"at":400}"#, 400);
+    let st = last_of(&drain(&mut rh), "state");
+    assert_eq!(st["state"]["hold"], true, "{st}");
+    assert!(
+        st["waiting"].as_array().unwrap().iter().any(|x| x == g.id.as_str()),
+        "{st}"
+    );
+    // the host loads the new spot: still waiting for the guest
+    send(
+        &hub,
+        &h,
+        &format!(
+            r#"{{"t":"status","key":"tt2","inPlayer":true,"paused":true,"pos":900,"rdy":{},"at":500}}"#,
+            st["state"]["seq"]
+        ),
+        500,
+    );
+    hub.tick(5000);
+    assert!(no_state(&drain(&mut rh)) || hub.lock().rooms[&h.code].hold.is_some());
+}

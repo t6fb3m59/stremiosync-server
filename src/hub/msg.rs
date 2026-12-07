@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Messages both ways: JSON objects tagged by `t`. Missing fields take defaults,
+//! unknown ones are ignored; a wrong type or unknown kind drops the message.
+
+use axum::extract::ws::Utf8Bytes;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::room::{Media, Mode, PauseWhen, PlayState};
+
+/// First message: joins (`room`) or creates (`create`) a room.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Hello {
+    pub v: f64,
+    pub name: String,
+    /// Secret, 8-64 characters; others only see a hash of it.
+    pub id: String,
+    /// Hex SHA-256 of `PASS_KEY_PREFIX` + password.
+    #[serde(rename = "passKey")]
+    pub pass_key: String,
+    pub room: String,
+    pub create: bool,
+    pub mode: String,
+    #[serde(rename = "pauseWhen")]
+    pub pause_when: String,
+    pub wait: Option<bool>,
+    #[serde(rename = "maxDiff")]
+    pub max_diff: Option<f64>,
+    /// Any JSON value, so a bad avatar is ignored instead of dropping the message.
+    pub avatar: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Playback {
+    pub pos: f64,
+    /// Server ms.
+    pub at: f64,
+    pub rate: f64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MediaMsg {
+    pub key: String,
+    pub title: String,
+    pub src: Vec<String>,
+    pub pos: f64,
+    pub paused: bool,
+    pub at: f64,
+}
+
+/// What a member's player is doing, every second; carries a clock check.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub key: String,
+    #[serde(rename = "inPlayer")]
+    pub in_player: bool,
+    pub paused: bool,
+    pub buf: bool,
+    pub pos: f64,
+    pub at: f64,
+    /// Seconds; 0 = unknown.
+    pub dur: f64,
+    /// The state `seq` the player is loaded and in place for.
+    pub rdy: Option<i64>,
+    pub pick: bool,
+    pub c: Option<f64>,
+    /// One-way delay estimate in ms.
+    pub d: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Ping {
+    pub c: f64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ModeMsg {
+    pub mode: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PauseWhenMsg {
+    #[serde(rename = "pauseWhen")]
+    pub pause_when: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct WaitMsg {
+    pub wait: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MaxDiffMsg {
+    #[serde(rename = "maxDiff")]
+    pub max_diff: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub avatar: Option<Value>,
+    pub name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Promote {
+    pub id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Empty {}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum ClientMsg {
+    Hello(Hello),
+    Ping(Ping),
+    Status(Status),
+    Play(Playback),
+    Pause(Playback),
+    Seek(Playback),
+    Rate(Playback),
+    Media(MediaMsg),
+    Go(Empty),
+    Mode(ModeMsg),
+    PauseWhen(PauseWhenMsg),
+    Wait(WaitMsg),
+    MaxDiff(MaxDiffMsg),
+    Profile(Profile),
+    Promote(Promote),
+    Resync(Empty),
+    Bye(Empty),
+}
+
+impl ClientMsg {
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    pub fn clock_check(&self) -> Option<f64> {
+        match self {
+            ClientMsg::Ping(p) => Some(if p.c.is_finite() { p.c } else { 0.0 }),
+            ClientMsg::Status(s) => s.c.filter(|c| c.is_finite()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberView {
+    pub id: String,
+    pub name: String,
+    pub host: bool,
+    pub in_player: bool,
+    pub pick: bool,
+    pub paused: bool,
+    pub buf: bool,
+    /// On the room's title.
+    pub same: bool,
+    /// Seconds; 0 under 0.15 s, else tenths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Value>,
+}
+
+/// Sent only when it changed; `rv` counts versions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomView {
+    pub code: String,
+    pub mode: Mode,
+    pub pause_when: PauseWhen,
+    pub wait: bool,
+    pub max_diff: f64,
+    pub excused: Vec<String>,
+    pub waiting: Vec<String>,
+    pub host_id: String,
+    pub media: Media,
+    pub members: Vec<MemberView>,
+    pub rv: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum ServerMsg<'a> {
+    Welcome {
+        you: &'a str,
+        room: &'a str,
+        v: u32,
+        srv: i64,
+    },
+    /// With the room view when both changed, so they arrive together.
+    State {
+        state: &'a PlayState,
+        action: &'a str,
+        by: &'a str,
+        srv: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        waiting: Option<&'a [String]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        room: Option<&'a RoomView>,
+    },
+    Room(&'a RoomView),
+    Denied {
+        msg: &'a str,
+    },
+    Error {
+        code: &'a str,
+        msg: &'a str,
+    },
+}
+
+pub fn encode(msg: &ServerMsg) -> Utf8Bytes {
+    Utf8Bytes::from(serde_json::to_string(msg).expect("server messages always serialize"))
+}
+
+/// Clock check answer: the client's `c`, and our receive (`r`) and send (`s`) times.
+pub fn pong(c: f64, r: f64, s: f64) -> String {
+    format!(r#"{{"t":"pong","c":{c},"r":{r},"s":{s}}}"#)
+}

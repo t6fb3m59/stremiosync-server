@@ -1,0 +1,100 @@
+# Server setup
+
+The StremioSync server is StremioSync's lightweight, low-complexity option for hosting rooms yourself: a single small container, no storage, no configuration beyond an optional password. It runs the rooms itself and is **not end-to-end encrypted**: TLS protects traffic up to your front end, but the server sees names, titles and play/pause in its rooms (never stream links: those, and the debrid keys in them, stay in each member's Stremio). [SECURITY.md](../SECURITY.md) lists what it sees and keeps. Run it only where you trust whoever operates it. If you need end-to-end encryption, use Nostr rooms instead (public relays or your own); see the [plugin's README](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
+
+The server serves **plain HTTP + WebSocket on port 47801** (`/ws` for the plugin, `/health` for checks) and nothing else. TLS, reverse proxying, port forwarding and DNS are up to you.
+
+The one requirement from the client side: Stremio Enhanced runs on `https://web.stremio.com`, so Chromium only lets the plugin connect with **`wss://` and a certificate it trusts**. Plain `ws://` works only for `127.0.0.1`, and self-signed certificates are rejected without a prompt. Viewers enter the HTTPS address of whatever sits in front of the server.
+
+## Running it
+
+**Docker Compose:** `docker compose up -d --build` publishes `47801`. Set `STREMIOSYNC_PASSWORD` in `docker-compose.yml`.
+
+**Plain Docker:**
+
+```sh
+docker build -t stremiosync .
+docker run -d --name stremiosync --restart unless-stopped -p 47801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
+```
+
+**Kubernetes:** `helm install sync deploy/helm/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`.
+
+## Putting TLS in front: examples
+
+Forward everything (including WebSocket upgrades) to `http://<server>:47801`.
+
+**Caddy (domain):**
+```
+watch.example.org {
+	reverse_proxy 127.0.0.1:47801
+}
+```
+
+**Caddy (bare public IP):** Let's Encrypt issues 6-day certificates for public IPs (since January 2026, `shortlived` profile only); Caddy renews them. LAN IPs can't get one.
+```
+203.0.113.7 {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	reverse_proxy 127.0.0.1:47801
+}
+```
+
+**nginx:** HTTPS only, modern TLS, per-address limits, and nothing passed on that the server doesn't need.
+```nginx
+# in the http {} block: per-address limits
+limit_conn_zone $binary_remote_addr zone=ss_conn:10m;
+limit_req_zone  $binary_remote_addr zone=ss_req:10m rate=10r/s;
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name watch.example.org;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name watch.example.org;
+
+    ssl_certificate     /etc/letsencrypt/live/watch.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/watch.example.org/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_tickets off;
+    add_header Strict-Transport-Security "max-age=63072000" always;
+    add_header X-Content-Type-Options nosniff always;
+    server_tokens off;
+    access_log off;
+
+    client_max_body_size 64k;   # nothing StremioSync accepts has an HTTP body
+    limit_conn ss_conn 20;      # open connections per address (a viewer holds one)
+    limit_req  zone=ss_req burst=20 nodelay;  # connects and health checks; WebSocket messages aren't requests
+
+    location / {
+        proxy_pass http://127.0.0.1:47801;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 1h;  # rooms are long-lived WebSockets
+        proxy_send_timeout 1h;
+    }
+}
+```
+
+**Tailscale (no open ports):** `tailscale serve --bg 47801` on the server, then viewers on your tailnet use `yourbox.your-tailnet.ts.net`.
+
+**Kubernetes:** point your existing Ingress / Gateway / LoadBalancer TLS at the Service port 47801 (WebSocket support on, with long idle timeouts), or turn on the chart's Ingress. With ingress-nginx it comes with the settings above (hour-long timeouts, HTTPS redirect, per-address limits, a 64 KB body cap; `ingress.nginxDefaults=false` for other controllers):
+```sh
+helm install sync deploy/helm/stremiosync --set password.value=change-me \
+  --set ingress.enabled=true --set 'ingress.hosts[0].host=watch.example.org' \
+  --set 'ingress.tls[0].secretName=watch-tls' --set 'ingress.tls[0].hosts[0]=watch.example.org'
+```
+
+Viewers then enter the HTTPS address (`watch.example.org`, `203.0.113.7`, or `host:port` when it isn't 443).

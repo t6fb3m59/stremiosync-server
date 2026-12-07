@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! StremioSync server: watch-together rooms for the Stremio Enhanced plugin, over plain
+//! HTTP + WebSocket on one port. TLS belongs in front (Stremio only connects to trusted wss://).
+
+pub mod clock;
+pub mod hub;
+
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::serve::ListenerExt;
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
+use tokio::time::{Instant, sleep, timeout};
+use tracing::{info, warn};
+
+use hub::msg::{ClientMsg, pong};
+use hub::{Hub, Outlet, now_ms};
+
+/// Release builds set `STREMIOSYNC_VERSION` from the git tag.
+pub const VERSION: &str = match option_env!("STREMIOSYNC_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
+pub const DEFAULT_ORIGINS: &[&str] = &[
+    "https://web.stremio.com",
+    "https://app.strem.io",
+    "https://web.strem.io",
+    "https://staging.strem.io",
+];
+
+/// Real messages stay under ~9 KB.
+const MAX_MESSAGE: usize = 64 * 1024;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
+/// Backstop for a silent connection; the hub closes silent members much sooner.
+const READ_IDLE: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const TICK: Duration = Duration::from_millis(500);
+const BATCH: usize = 32;
+/// Connections still waiting to say hello, at most (joined ones are bounded by rooms x members).
+const MAX_PENDING: usize = 256;
+/// Per connection: a burst of this many messages, refilling at MSG_RATE a second; faster is closed.
+const MSG_BURST: f64 = 60.0;
+const MSG_RATE: f64 = 20.0;
+
+pub struct Config {
+    pub password: String,
+    /// Extra allowed browser origins, on top of [`DEFAULT_ORIGINS`]. `*` allows any.
+    pub extra_origins: Vec<String>,
+}
+
+struct App {
+    hub: Hub,
+    origins: Vec<String>,
+    pending: AtomicUsize,
+}
+
+/// Counts a connection as waiting for its hello until dropped.
+struct Pending<'a>(&'a AtomicUsize);
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl App {
+    fn origin_ok(&self, origin: Option<&str>) -> bool {
+        match origin {
+            None | Some("") => true, // non-browser clients
+            Some(o) => self.origins.iter().any(|a| a == "*" || a.eq_ignore_ascii_case(o)),
+        }
+    }
+}
+
+/// Serves until `shutdown` completes.
+pub async fn serve(
+    listener: TcpListener,
+    config: Config,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let mut origins: Vec<String> = DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect();
+    origins.extend(config.extra_origins);
+    let app = Arc::new(App {
+        hub: Hub::new(&config.password),
+        origins,
+        pending: AtomicUsize::new(0),
+    });
+
+    let ticker = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(TICK);
+            loop {
+                t.tick().await;
+                app.hub.tick(now_ms());
+            }
+        })
+    };
+
+    let router = Router::new()
+        .route("/", get(root))
+        .route("/health", get(health))
+        .route("/ws", get(ws))
+        .with_state(app);
+    // no Nagle: small messages go out at once
+    let listener = listener.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
+    let res = axum::serve(listener, router.into_make_service())
+        .with_graceful_shutdown(shutdown)
+        .await;
+    ticker.abort();
+    res
+}
+
+async fn root() -> String {
+    format!(
+        "StremioSync server {VERSION} is running.\nIn Stremio Enhanced, add this server's address under Servers in the StremioSync plugin's settings.\nFree software under the GNU AGPL v3 or later; source: https://github.com/t6fb3m59/stremiosync-server\n"
+    )
+}
+
+async fn health(State(app): State<Arc<App>>) -> Response {
+    let body = serde_json::json!({"app": "stremiosync", "version": VERSION, "rooms": app.hub.room_count()});
+    // readable from any page: the plugin uses it to recognise a StremioSync server
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+async fn ws(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if !app.origin_ok(origin) {
+        warn!("rejected origin {origin:?}");
+        return (StatusCode::FORBIDDEN, "origin not allowed\n").into_response();
+    }
+    upgrade
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| connection(app, socket))
+}
+
+/// Runs one client connection until it closes.
+async fn connection(app: Arc<App>, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+
+    let waiting = Pending(&app.pending);
+    if app.pending.fetch_add(1, Ordering::Relaxed) >= MAX_PENDING {
+        return; // too many connections waiting to say hello
+    }
+    let hello = match timeout(HELLO_TIMEOUT, async {
+        while let Some(Ok(msg)) = stream.next().await {
+            match msg {
+                Message::Text(t) => return ClientMsg::parse(&t),
+                Message::Binary(b) => return std::str::from_utf8(&b).ok().and_then(ClientMsg::parse),
+                Message::Close(_) => return None,
+                _ => {}
+            }
+        }
+        None
+    })
+    .await
+    {
+        Ok(Some(ClientMsg::Hello(h))) => h,
+        _ => return,
+    };
+    drop(waiting);
+
+    let (outlet, mut outbox) = Outlet::new();
+    let kill = outlet.kill.clone();
+    let session = match app.hub.join(&hello, outlet, now_ms()) {
+        Ok(s) => s,
+        Err(e) => {
+            let msg = e.message(&hub::norm_code(&hello.room));
+            let _ = timeout(WRITE_TIMEOUT, async {
+                let _ = sink.send(Message::Text(msg)).await;
+                let _ = sink.close().await;
+            })
+            .await;
+            return;
+        }
+    };
+
+    let mut left = false;
+    let (mut allowance, mut refilled) = (MSG_BURST, Instant::now());
+    let idle = sleep(READ_IDLE);
+    tokio::pin!(idle);
+    loop {
+        tokio::select! {
+            biased;
+            _ = kill.notified() => break,
+            out = outbox.recv() => match out {
+                Some(first) => {
+                    let write = async {
+                        sink.feed(Message::Text(first)).await?;
+                        for _ in 0..BATCH {
+                            match outbox.try_recv() {
+                                Ok(more) => sink.feed(Message::Text(more)).await?,
+                                Err(_) => break,
+                            }
+                        }
+                        sink.flush().await
+                    };
+                    if !matches!(timeout(WRITE_TIMEOUT, write).await, Ok(Ok(()))) {
+                        break;
+                    }
+                }
+                None => break,
+            },
+            incoming = stream.next() => {
+                // arrival time, for the clock check's answer
+                let received = clock::now_precise();
+                let t = Instant::now();
+                allowance = (allowance + t.duration_since(refilled).as_secs_f64() * MSG_RATE).min(MSG_BURST) - 1.0;
+                refilled = t;
+                if allowance < 0.0 {
+                    warn!("a client sent messages faster than allowed: disconnected");
+                    break;
+                }
+                let parsed = match incoming {
+                    Some(Ok(Message::Text(t))) => ClientMsg::parse(&t),
+                    Some(Ok(Message::Binary(b))) => std::str::from_utf8(&b).ok().and_then(ClientMsg::parse),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break, // close, error or end of stream
+                };
+                idle.as_mut().reset(Instant::now() + READ_IDLE);
+                let Some(msg) = parsed else { continue };
+                // clock checks are answered at once, stamped as they're sent
+                if let Some(c) = msg.clock_check() {
+                    let answer = pong(c, received, clock::now_precise());
+                    if !matches!(timeout(WRITE_TIMEOUT, sink.send(Message::Text(answer.into()))).await, Ok(Ok(()))) {
+                        break;
+                    }
+                }
+                left = matches!(msg, ClientMsg::Bye(_));
+                app.hub.handle(&session, msg, now_ms());
+                if left {
+                    break;
+                }
+            }
+            _ = &mut idle => break,
+        }
+    }
+    if !left {
+        app.hub.disconnected(&session, now_ms());
+    }
+    let _ = timeout(Duration::from_secs(1), sink.close()).await;
+}
+
+/// `:47801` means every interface (IPv6 first).
+pub fn listen_candidates(listen: &str) -> Vec<String> {
+    match listen.strip_prefix(':') {
+        Some(port) => vec![format!("[::]:{port}"), format!("0.0.0.0:{port}")],
+        None => vec![listen.to_string()],
+    }
+}
+
+pub async fn bind(listen: &str) -> std::io::Result<TcpListener> {
+    let mut last = None;
+    for addr in listen_candidates(listen) {
+        match TcpListener::bind(&addr).await {
+            Ok(l) => return Ok(l),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no listen address")))
+}
+
+/// Logs and returns once SIGINT or SIGTERM arrives.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    info!("shutting down");
+}
+
+/// For the container HEALTHCHECK: asks the local server for `/health`.
+pub fn healthcheck(listen: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let (host, port) = listen.rsplit_once(':').ok_or("bad listen address")?;
+    let host = match host.trim_start_matches('[').trim_end_matches(']') {
+        "" | "0.0.0.0" | "::" => "127.0.0.1",
+        h => h,
+    };
+    let target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let addr = target
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("listen address did not resolve")?;
+    let t = Duration::from_secs(3);
+    let mut c = TcpStream::connect_timeout(&addr, t).map_err(|e| format!("{addr}: {e}"))?;
+    c.set_read_timeout(Some(t)).map_err(|e| e.to_string())?;
+    c.set_write_timeout(Some(t)).map_err(|e| e.to_string())?;
+    c.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 64];
+    let n = c.read(&mut buf).map_err(|e| e.to_string())?;
+    let line = String::from_utf8_lossy(&buf[..n]);
+    if line.starts_with("HTTP/1.") && line.split_whitespace().nth(1) == Some("200") {
+        Ok(())
+    } else {
+        Err(format!("unexpected answer: {}", line.lines().next().unwrap_or("")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_addresses() {
+        assert_eq!(listen_candidates(":47801"), ["[::]:47801", "0.0.0.0:47801"]);
+        assert_eq!(listen_candidates("127.0.0.1:1"), ["127.0.0.1:1"]);
+    }
+
+    #[test]
+    fn origins() {
+        let app = App {
+            hub: Hub::new(""),
+            origins: vec!["https://web.stremio.com".into()],
+            pending: AtomicUsize::new(0),
+        };
+        assert!(app.origin_ok(None));
+        assert!(app.origin_ok(Some("https://WEB.stremio.com")));
+        assert!(!app.origin_ok(Some("https://evil.example")));
+    }
+}

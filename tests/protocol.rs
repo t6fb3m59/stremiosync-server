@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Drives a real server over WebSocket the way the plugin does.
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use stremiosync_server::hub::{PROTO_VERSION, now_ms};
+use stremiosync_server::{Config, serve};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// the key the plugin sends for the password "pw": hex SHA-256 of "stremiosync-server-password:pw"
+const PW_KEY: &str = "c75824a8ea2591cb1b6a89defa47908b65a03e72546f50503f108ad060832655";
+
+async fn start(password: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let config = Config {
+        password: password.into(),
+        extra_origins: vec![],
+    };
+    tokio::spawn(serve(listener, config, std::future::pending()));
+    addr
+}
+
+async fn connect(addr: &str, origin: &str) -> Result<Ws, tokio_tungstenite::tungstenite::Error> {
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", HeaderValue::from_str(origin).unwrap());
+    connect_async(req).await.map(|(ws, _)| ws)
+}
+
+async fn send(ws: &mut Ws, v: Value) {
+    ws.send(Message::Text(v.to_string().into())).await.unwrap();
+}
+
+/// The next message matching `pred`, skipping others.
+async fn expect_where(ws: &mut Ws, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(s))) => {
+                    let v: Value = serde_json::from_str(&s).unwrap();
+                    if pred(&v) {
+                        return v;
+                    }
+                }
+                Some(Ok(_)) => {}
+                other => panic!("connection ended waiting for {what}: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
+/// The next message of kind `t`.
+async fn expect(ws: &mut Ws, t: &str) -> Value {
+    expect_where(ws, t, |v| v["t"] == t).await
+}
+
+/// The next state message with this action.
+async fn expect_state(ws: &mut Ws, action: &str) -> Value {
+    expect_where(ws, action, |v| v["t"] == "state" && v["action"] == action).await
+}
+
+/// The next room view (on its own or carried by a state message).
+async fn expect_room(ws: &mut Ws) -> Value {
+    let v = expect_where(ws, "a room view", |v| {
+        v["t"] == "room" || (v["t"] == "state" && v.get("room").is_some())
+    })
+    .await;
+    if v["t"] == "room" { v } else { v["room"].clone() }
+}
+
+async fn hello(addr: &str, v: Value) -> (Ws, Value) {
+    let mut ws = connect(addr, "https://web.stremio.com").await.unwrap();
+    send(&mut ws, v).await;
+    let welcome = expect(&mut ws, "welcome").await;
+    (ws, welcome)
+}
+
+fn now() -> f64 {
+    now_ms() as f64
+}
+
+#[tokio::test]
+async fn http_endpoints() {
+    let addr = start("").await;
+    let mut s = TcpStream::connect(&addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    s.write_all(b"GET /health HTTP/1.0\r\n\r\n").await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    assert!(out.starts_with("HTTP/1.0 200"), "{out}");
+    assert!(
+        out.to_ascii_lowercase().contains("access-control-allow-origin: *"),
+        "{out}"
+    );
+    let body: Value = serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["app"], "stremiosync");
+    assert_eq!(body["rooms"], 0);
+
+    let listen = addr.clone();
+    let ok = tokio::task::spawn_blocking(move || stremiosync_server::healthcheck(&listen))
+        .await
+        .unwrap();
+    assert_eq!(ok, Ok(()));
+}
+
+#[tokio::test]
+async fn foreign_origin_rejected() {
+    let addr = start("").await;
+    let err = connect(&addr, "https://evil.example").await.unwrap_err();
+    assert!(err.to_string().contains("403"), "{err}");
+}
+
+#[tokio::test]
+async fn join_errors() {
+    let addr = start("pw").await;
+    let mut ws = connect(&addr, "https://web.stremio.com").await.unwrap();
+    send(&mut ws, json!({"t":"hello","v":1,"passKey":"0000000000000000000000000000000000000000000000000000000000000000","create":true})).await;
+    assert_eq!(expect(&mut ws, "error").await["code"], "password");
+
+    let mut ws = connect(&addr, "https://web.stremio.com").await.unwrap();
+    send(&mut ws, json!({"t":"hello","v":1,"passKey":PW_KEY,"room":"zzzzzz"})).await;
+    let e = expect(&mut ws, "error").await;
+    assert_eq!(e["code"], "noroom");
+    assert_eq!(e["msg"], "No room with code ZZZZZZ on this server");
+}
+
+#[tokio::test]
+async fn create_join_and_sync() {
+    let addr = start("pw").await;
+    let (mut host, w) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"Host","id":"host-0001","passKey":PW_KEY,"create":true,"mode":"host"}),
+    )
+    .await;
+    let code = w["room"].as_str().unwrap().to_string();
+    let host_id = w["you"].clone();
+    assert_eq!(w["v"], PROTO_VERSION);
+    let sync = expect_state(&mut host, "sync").await;
+    assert_eq!(sync["room"]["hostId"], host_id);
+    assert_eq!(sync["room"]["mode"], "host");
+
+    // codes are typed loosely by people
+    let typed = format!("{}-{}", &code[..3], &code[3..]).to_lowercase();
+    let (mut guest, gw) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"Guest","id":"guest-001","passKey":PW_KEY,"room":typed}),
+    )
+    .await;
+    assert_eq!(gw["room"], code.as_str());
+    assert_eq!(expect_room(&mut host).await["members"].as_array().unwrap().len(), 2);
+
+    // host-only: the guest is denied and reverted
+    send(&mut guest, json!({"t":"seek","pos":10})).await;
+    expect(&mut guest, "denied").await;
+    expect_state(&mut guest, "revert").await;
+
+    // the host's play reaches the guest
+    send(&mut host, json!({"t":"play","pos":42.5,"at":now() - 0.5,"rate":1})).await;
+    let st = expect_state(&mut guest, "play").await;
+    assert_eq!(st["by"], "Host");
+    assert_eq!(st["state"]["pos"], 42.5);
+    assert_eq!(st["state"]["paused"], false);
+
+    // shared mode lets the guest control
+    send(&mut host, json!({"t":"mode","mode":"shared"})).await;
+    assert_eq!(expect_room(&mut guest).await["mode"], "shared");
+    send(&mut guest, json!({"t":"pause","pos":50})).await;
+    let st = expect_state(&mut host, "pause").await;
+    assert_eq!(st["by"], "Guest");
+    assert_eq!(st["state"]["seq"], 2);
+}
+
+#[tokio::test]
+async fn clock_checks_are_answered_at_once_with_the_servers_times() {
+    let addr = start("").await;
+    let (mut ws, _) = hello(&addr, json!({"t":"hello","v":1,"id":"clock-001","create":true})).await;
+    for kind in ["ping", "status"] {
+        let before = now();
+        send(&mut ws, json!({"t":kind,"c":12.5})).await;
+        let p = expect(&mut ws, "pong").await;
+        let after = now() + 1.0;
+        assert_eq!(p["c"], 12.5, "{kind}");
+        let (r, s) = (p["r"].as_f64().unwrap(), p["s"].as_f64().unwrap());
+        assert!(
+            before <= r && r <= s && s <= after,
+            "{kind}: {before} <= {r} <= {s} <= {after}"
+        );
+    }
+    // a status without a clock check gets no answer, and doesn't disturb the next one
+    send(&mut ws, json!({"t":"status","key":""})).await;
+    send(&mut ws, json!({"t":"ping","c":1})).await;
+    assert_eq!(expect(&mut ws, "pong").await["c"], 1.0);
+}
+
+#[tokio::test]
+async fn a_reconnect_keeps_the_slot_and_bye_leaves_at_once() {
+    let addr = start("").await;
+    let (mut host, w) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"H","id":"secret-host","create":true}),
+    )
+    .await;
+    let code = w["room"].as_str().unwrap().to_string();
+    let host_id = w["you"].as_str().unwrap().to_string();
+
+    // a guest who copies the host's public id gets their own slot
+    let (mut imp, iw) = hello(&addr, json!({"t":"hello","v":1,"name":"I","id":host_id,"room":code})).await;
+    assert_ne!(iw["you"], host_id.as_str());
+    assert_eq!(expect_room(&mut host).await["hostId"], host_id.as_str());
+
+    // the real host reconnecting with its secret takes over its slot; the old socket closes
+    let (_host2, w2) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"H","id":"secret-host","room":code}),
+    )
+    .await;
+    assert_eq!(w2["you"], host_id.as_str());
+    let closed = timeout(Duration::from_secs(3), async {
+        loop {
+            match host.next().await {
+                Some(Ok(Message::Text(_))) => continue,
+                _ => return,
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "old connection was not closed");
+
+    // leaving on purpose: gone from the room at once
+    send(&mut imp, json!({"t":"bye"})).await;
+    let (mut watcher, _) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"W","id":"watcher-01","room":code}),
+    )
+    .await;
+    let view = expect_room(&mut watcher).await;
+    let names: Vec<&str> = view["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"I"), "{names:?}");
+}
+
+#[tokio::test]
+async fn max_time_difference_over_the_wire() {
+    let addr = start("").await;
+    let (mut host, w) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"H","id":"host-maxdiff","create":true,"maxDiff":5}),
+    )
+    .await;
+    let code = w["room"].as_str().unwrap().to_string();
+    assert_eq!(expect_room(&mut host).await["maxDiff"], 5.0);
+    let (mut guest, _) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"G","id":"guest-maxdiff","room":code}),
+    )
+    .await;
+    send(
+        &mut host,
+        json!({"t":"media","key":"tt1","title":"T","pos":100,"paused":false,"at":now()}),
+    )
+    .await;
+    expect_state(&mut guest, "media").await;
+    // statuses right after a change aren't judged: wait, then report 8 s behind
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        send(
+            &mut host,
+            json!({"t":"status","key":"tt1","inPlayer":true,"pos":100,"at":now()}),
+        )
+        .await;
+        send(
+            &mut guest,
+            json!({"t":"status","key":"tt1","inPlayer":true,"pos":100,"at":now()}),
+        )
+        .await;
+    }
+    send(
+        &mut guest,
+        json!({"t":"status","key":"tt1","inPlayer":true,"pos":93.7,"at":now()}),
+    )
+    .await;
+    let st = expect_state(&mut host, "catchup").await;
+    assert_eq!(st["state"]["paused"], true);
+    assert_eq!(st["state"]["catchup"], true);
+    assert_eq!(st["waiting"].as_array().unwrap().len(), 1);
+    let (seq, pos) = (st["state"]["seq"].clone(), st["state"]["pos"].as_f64().unwrap());
+    // the guest catches up to the held spot: everyone plays on from there, starting together
+    send(
+        &mut guest,
+        json!({"t":"status","key":"tt1","inPlayer":true,"pos":pos,"paused":true,"rdy":seq,"at":now()}),
+    )
+    .await;
+    let st = expect_state(&mut host, "resume").await;
+    assert_eq!(st["state"]["paused"], false);
+    assert_eq!(st["state"]["pos"].as_f64().unwrap(), pos);
+    assert!(
+        st["state"]["at"].as_i64().unwrap() > st["srv"].as_i64().unwrap(),
+        "a scheduled start"
+    );
+}
+
+#[tokio::test]
+async fn a_flood_of_messages_closes_the_connection_but_normal_traffic_does_not() {
+    let addr = start("").await;
+    let (mut calm, _) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"C","id":"calm-0001","create":true}),
+    )
+    .await;
+    // a status a second and a burst of clock checks: well within the limit
+    for i in 0..8 {
+        send(&mut calm, json!({"t":"ping","c":i as f64})).await;
+    }
+    for _ in 0..3 {
+        send(&mut calm, json!({"t":"status","key":"","at":now()})).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    expect(&mut calm, "pong").await;
+
+    let (mut flood, _) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"F","id":"flood-001","create":true}),
+    )
+    .await;
+    for _ in 0..200 {
+        if flood
+            .send(Message::Text(
+                json!({"t":"status","key":"","at":now()}).to_string().into(),
+            ))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    let closed = timeout(Duration::from_secs(3), async {
+        loop {
+            match flood.next().await {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return true,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(closed, Ok(true), "the flooding connection is closed");
+    // the calm one is still there
+    send(&mut calm, json!({"t":"ping","c":99.0})).await;
+    expect(&mut calm, "pong").await;
+}

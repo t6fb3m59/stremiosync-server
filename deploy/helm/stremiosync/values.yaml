@@ -1,0 +1,61 @@
+# StremioSync server: plain HTTP + WebSocket on one port, exposed by a Service.
+# TLS is yours to put in front (the Stremio plugin only connects over wss:// with a certificate it trusts):
+# your own proxy, or the optional Ingress below.
+
+image:
+  repository: docker.io/logicalkarma/stremiosync  # set by the release workflow
+  tag: ""                     # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Server password, asked once in the plugin. Recommended when exposed.
+password:
+  value: ""                   # stored in a Secret created by the chart
+  existingSecret: ""          # or use your own Secret...
+  existingSecretKey: password # ...and this key in it
+
+service:
+  type: ClusterIP             # or NodePort / LoadBalancer
+  port: 47801
+  nodePort: null              # fixed node port when type is NodePort (30000-32767)
+  annotations: {}
+
+# Optional Ingress (off by default). With ingress-nginx, nginxDefaults adds annotations tuned for StremioSync:
+#  - proxy-read/send-timeout 3600: rooms are long-lived WebSockets (players talk every 1-2 s, so only dead ones end)
+#  - ssl-redirect, force-ssl-redirect: the plugin only connects over wss://, so plain HTTP goes to HTTPS
+#  - limit-connections, limit-rps (below): per client address; a viewer holds one connection, and messages inside a
+#    WebSocket aren't requests (only connects and health checks count)
+#  - proxy-body-size 64k: nothing StremioSync accepts has an HTTP body; WebSocket messages are capped by the server
+# Your own annotations override these.
+# TLS: name a Secret with your certificate (e.g. one cert-manager issues, via its annotation below).
+ingress:
+  enabled: false
+  className: nginx
+  nginxDefaults: true         # only meaningful for ingress-nginx; set false for other controllers
+  limitConnections: 20        # open connections per client address
+  limitRps: 10                # new requests per second per client address
+  annotations: {}             # e.g. cert-manager.io/cluster-issuer: letsencrypt
+  hosts:
+    - host: sync.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: stremiosync-tls
+  #    hosts: [sync.example.com]
+
+# Extra browser origins allowed besides Stremio's own (comma-separated).
+origins: ""
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    memory: 64Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Server setup guide
+    url: https://github.com/t6fb3m59/stremiosync-server/blob/main/docs/server-setup.md
+    about: Running the server, and the TLS in front of it.
+  - name: Plugin problems
+    url: https://github.com/t6fb3m59/stremiosync-plugin/issues
+    about: Sync, the room menu, players and Nostr rooms belong in the plugin's repository.
