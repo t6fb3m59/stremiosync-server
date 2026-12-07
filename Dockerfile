@@ -6,7 +6,7 @@
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0 AS xx
 
 # Cross-compiles natively for each target platform with xx (no emulation needed).
-FROM --platform=$BUILDPLATFORM rust:1.99-alpine3.24 AS build
+FROM --platform=$BUILDPLATFORM rust:1.100-alpine3.24 AS build
 COPY --from=xx / /
 RUN apk add --no-cache clang lld
 ARG TARGETPLATFORM
@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,id=stremiosync-registry-
     xx-verify --static "$bin" && \
     cp "$bin" /stremiosync-server
 
-FROM alpine:3.24
+FROM alpine:3.25
 ARG VERSION=
 LABEL org.opencontainers.image.title="StremioSync server" \
       org.opencontainers.image.description="Watch-together rooms for the StremioSync Stremio Enhanced plugin" \
