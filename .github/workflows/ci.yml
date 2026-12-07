@@ -35,11 +35,11 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Container starts and passes its healthcheck
         run: |
-          docker run -d --name s stremiosync:ci
+          docker run -d --name stremiosync-ci stremiosync:ci
           sleep 3
-          docker exec s stremiosync-server healthcheck
-          docker inspect --format '{{.Config.User}} {{.Config.Image}}' s
-          docker rm -f s
+          docker exec stremiosync-ci stremiosync-server healthcheck
+          docker inspect --format '{{.Config.User}} {{.Config.Image}}' stremiosync-ci
+          docker rm -f stremiosync-ci
       # what a release publishes: make sure the ARM images still cross-compile (built, not pushed)
       - uses: docker/build-push-action@v6
         with:
