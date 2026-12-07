@@ -47,6 +47,12 @@ ingress:
 # Extra browser origins allowed besides Stremio's own (comma-separated).
 origins: ""
 
+# 0 = no limit.
+limits:
+  rooms: 10000      # rooms open at once
+  members: 24       # people per room
+  messages: 20      # messages a second per connection
+
 resources:
   requests:
     cpu: 10m

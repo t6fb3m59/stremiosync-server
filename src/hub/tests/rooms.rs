@@ -2,7 +2,7 @@
 //! Creating and joining rooms, who the host is, and members' details.
 
 use super::*;
-use crate::hub::{EMPTY_ROOM_MS, HOST_GRACE_MS, JoinError, MAX_ROOMS, Outlet};
+use crate::hub::{EMPTY_ROOM_MS, HOST_GRACE_MS, JoinError, Limits, Outlet};
 
 #[test]
 fn wrong_password_rejected() {
@@ -153,7 +153,14 @@ fn crown_moves_after_grace() {
 
 #[test]
 fn full_server_closes_oldest_empty_room() {
-    let hub = Hub::new("");
+    const MAX_ROOMS: usize = 20;
+    let hub = Hub::with_limits(
+        "",
+        Limits {
+            rooms: MAX_ROOMS,
+            ..Default::default()
+        },
+    );
     let mut sessions = vec![];
     for i in 0..MAX_ROOMS {
         sessions.push(join(&hub, r#"{"t":"hello","v":1,"create":true}"#, i as i64).0);
@@ -172,6 +179,49 @@ fn full_server_closes_oldest_empty_room() {
     let st = hub.lock();
     assert!(!st.rooms.contains_key(&sessions[7].code));
     assert!(st.rooms.contains_key(&sessions[3].code));
+}
+
+#[test]
+fn limits_of_zero_mean_no_limit() {
+    let hub = Hub::with_limits(
+        "",
+        Limits {
+            rooms: 0,
+            members: 0,
+            messages: 0,
+        },
+    );
+    let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true}"#, 0);
+    for i in 0..300 {
+        join(
+            &hub,
+            &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"member-{i:03}"}}"#, host.code),
+            1,
+        );
+        join(&hub, r#"{"t":"hello","v":1,"create":true}"#, 1);
+    }
+    assert_eq!(hub.room_count(), 301);
+}
+
+#[test]
+fn a_full_room_turns_newcomers_away_but_takes_members_back() {
+    let hub = Hub::with_limits(
+        "",
+        Limits {
+            members: 2,
+            ..Default::default()
+        },
+    );
+    let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"host-0001"}"#, 0);
+    let guest = format!(r#"{{"t":"hello","v":1,"room":"{}","id":"guest-001"}}"#, host.code);
+    join(&hub, &guest, 1);
+    let (o, _r) = Outlet::new();
+    let stranger = format!(r#"{{"t":"hello","v":1,"room":"{}","id":"stranger1"}}"#, host.code);
+    assert_eq!(
+        hub.join(&hello(&stranger), o.clone(), 2).unwrap_err(),
+        JoinError::RoomFull
+    );
+    hub.join(&hello(&guest), o, 3).unwrap(); // a reconnect keeps its slot
 }
 
 #[test]

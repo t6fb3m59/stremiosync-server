@@ -3,7 +3,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use stremiosync_server::{Config, VERSION, bind, healthcheck, serve, shutdown_signal};
+use stremiosync_server::{Config, Limits, VERSION, bind, healthcheck, serve, shutdown_signal};
 use tracing::{error, info};
 
 /// Watch-together rooms for the StremioSync plugin. Plain HTTP + WebSocket; put TLS in front.
@@ -30,6 +30,18 @@ struct Cli {
     /// Extra allowed browser origins, comma-separated
     #[arg(long, env = "STREMIOSYNC_ORIGINS", default_value = "", hide_default_value = true)]
     origins: String,
+
+    /// Most rooms at once; when full, the longest-empty room makes way. 0 = no limit
+    #[arg(long, env = "STREMIOSYNC_MAX_ROOMS", default_value_t = Limits::default().rooms)]
+    max_rooms: usize,
+
+    /// Most people in a room. 0 = no limit
+    #[arg(long, env = "STREMIOSYNC_MAX_MEMBERS", default_value_t = Limits::default().members)]
+    max_members: usize,
+
+    /// Messages a second one connection may send (bursts of 3 s worth); faster is closed. 0 = no limit
+    #[arg(long, env = "STREMIOSYNC_MAX_MESSAGES", default_value_t = Limits::default().messages)]
+    max_messages: u32,
 }
 
 #[derive(Subcommand)]
@@ -84,6 +96,11 @@ async fn main() -> ExitCode {
 
     let config = Config {
         password: cli.password,
+        limits: Limits {
+            rooms: cli.max_rooms,
+            members: cli.max_members,
+            messages: cli.max_messages,
+        },
         extra_origins: cli
             .origins
             .split(',')

@@ -54,6 +54,12 @@ spec:
             - name: STREMIOSYNC_ORIGINS
               value: {{ .Values.origins | quote }}
             {{- end }}
+            - name: STREMIOSYNC_MAX_ROOMS
+              value: {{ .Values.limits.rooms | quote }}
+            - name: STREMIOSYNC_MAX_MEMBERS
+              value: {{ .Values.limits.members | quote }}
+            - name: STREMIOSYNC_MAX_MESSAGES
+              value: {{ .Values.limits.messages | quote }}
           readinessProbe:
             httpGet:
               path: /health

@@ -23,8 +23,25 @@ use room::{Member, Room};
 
 pub const PROTO_VERSION: u32 = 1;
 
-pub const MAX_ROOMS: usize = 200;
-pub const MAX_MEMBERS: usize = 24;
+/// Server limits; 0 means no limit.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub rooms: usize,
+    pub members: usize,
+    /// Messages a second per connection, with bursts of three seconds' worth.
+    pub messages: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            rooms: 10_000,
+            members: 24,
+            messages: 20,
+        }
+    }
+}
+
 /// A member silent this long is offline; a closed connection keeps its slot this long.
 pub const OFFLINE_MS: i64 = 3_000;
 /// A host who drops may come back within this and keep the crown.
@@ -122,6 +139,7 @@ struct State {
 }
 
 pub struct Hub {
+    limits: Limits,
     pass_key: Option<[u8; 32]>,
     state: Mutex<State>,
     /// Wrong passwords allowed now. Server-wide, since client addresses are never read.
@@ -235,7 +253,12 @@ fn client_time(at: f64, now: i64) -> i64 {
 
 impl Hub {
     pub fn new(password: &str) -> Self {
+        Self::with_limits(password, Limits::default())
+    }
+
+    pub fn with_limits(password: &str, limits: Limits) -> Self {
         Self {
+            limits,
             pass_key: (!password.is_empty()).then(|| pass_key(password)),
             state: Mutex::new(State::default()),
             guesses: Mutex::new((GUESS_BURST, 0)),
@@ -245,6 +268,10 @@ impl Hub {
     fn lock(&self) -> MutexGuard<'_, State> {
         // a panic while locked leaves the state usable
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     pub fn room_count(&self) -> usize {
@@ -286,7 +313,7 @@ impl Hub {
         let conn = st.next_conn;
 
         let code = if hello.create && hello.room.is_empty() {
-            if st.rooms.len() >= MAX_ROOMS {
+            if self.limits.rooms > 0 && st.rooms.len() >= self.limits.rooms {
                 // full: close the longest-empty room
                 let oldest = st
                     .rooms
@@ -325,7 +352,8 @@ impl Hub {
         } else {
             let code = norm_code(&hello.room);
             let room = st.rooms.get(&code).ok_or(JoinError::NoRoom)?;
-            if !room.members.contains_key(&id) && room.members.len() >= MAX_MEMBERS {
+            let full = self.limits.members > 0 && room.members.len() >= self.limits.members;
+            if full && !room.members.contains_key(&id) {
                 return Err(JoinError::RoomFull);
             }
             code

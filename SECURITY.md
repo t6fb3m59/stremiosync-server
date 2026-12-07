@@ -23,7 +23,7 @@ What can still link someone's sessions on one server: the name and picture they 
 - Encrypted in transit up to the operator's TLS front, not end to end, by design: the server is meant to stay small and simple. It runs the room and sees names and titles in the clear, so its operator must be trusted.
 - The server is reachable from the internet. Set a server password; room codes alone are not a secret.
 - The server speaks plain HTTP; encryption comes from your TLS front (the plugin refuses unencrypted connections to anything but localhost). Traffic contains no media and no stream links.
-- The server only accepts browser connections from Stremio's origins, and limits rooms (200), members (24), message sizes (64 KiB), how fast a connection may send (20 messages a second, bursts of 60), and connections waiting to join (256).
+- The server only accepts browser connections from Stremio's origins, and limits rooms (10,000 by default), members per room (24 by default), message sizes (64 KiB), how fast a connection may send (20 messages a second, bursts of 60, by default), and connections waiting to join (256).
 - Wrong passwords are limited for the whole server (20, then one every 3 s), since it never reads client addresses: during a guessing attack, legitimate users may have to wait a minute too.
 - Source fingerprints are HMAC-SHA256 keyed with the room code over the torrent hash, OpenSubtitles hash, or filename and size (64 bits). Someone with the room code can check a guess of which torrent the host plays, which includes a server's operator; nobody else can.
 - A member's `id` is a secret: other members only ever see a hash of it, so they can't take over someone's slot or crown.

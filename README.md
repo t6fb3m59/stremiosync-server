@@ -58,8 +58,11 @@ The server runs as a single instance (rooms are in memory); a restart ends open 
 | `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
 | `STREMIOSYNC_PASSWORD` | `--password` | empty | Server password; recommended whenever the server is reachable from the internet |
 | `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
+| `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
+| `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
+| `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |
 
-Limits: 200 rooms per server, 24 people per room, 64 KiB per message, 20 messages a second per connection (bursts of 60), and 256 connections waiting to join. After 20 wrong passwords (one more allowed every 3 s), password checks pause for everyone for a moment, which makes guessing a password online impractical.
+By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60); the settings above change these. Fixed limits: 64 KiB per message and 256 connections waiting to join. After 20 wrong passwords (one more allowed every 3 s), password checks pause for everyone for a moment, which makes guessing a password online impractical.
 
 ## Connecting the plugin
 

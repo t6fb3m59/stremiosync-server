@@ -22,6 +22,7 @@ use tokio::net::TcpListener;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 
+pub use hub::Limits;
 use hub::msg::{ClientMsg, pong};
 use hub::{Hub, Outlet, now_ms};
 
@@ -46,14 +47,12 @@ const READ_IDLE: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(500);
 const BATCH: usize = 32;
-/// Connections still waiting to say hello, at most (joined ones are bounded by rooms x members).
+/// Connections still waiting to say hello, at most.
 const MAX_PENDING: usize = 256;
-/// Per connection: a burst of this many messages, refilling at MSG_RATE a second; faster is closed.
-const MSG_BURST: f64 = 60.0;
-const MSG_RATE: f64 = 20.0;
 
 pub struct Config {
     pub password: String,
+    pub limits: Limits,
     /// Extra allowed browser origins, on top of [`DEFAULT_ORIGINS`]. `*` allows any.
     pub extra_origins: Vec<String>,
 }
@@ -90,7 +89,7 @@ pub async fn serve(
     let mut origins: Vec<String> = DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect();
     origins.extend(config.extra_origins);
     let app = Arc::new(App {
-        hub: Hub::new(&config.password),
+        hub: Hub::with_limits(&config.password, config.limits),
         origins,
         pending: AtomicUsize::new(0),
     });
@@ -195,7 +194,10 @@ async fn connection(app: Arc<App>, socket: WebSocket) {
     };
 
     let mut left = false;
-    let (mut allowance, mut refilled) = (MSG_BURST, Instant::now());
+    // a burst of three seconds' worth, then the rate; faster is closed
+    let rate = f64::from(app.hub.limits().messages);
+    let burst = rate * 3.0;
+    let (mut allowance, mut refilled) = (burst, Instant::now());
     let idle = sleep(READ_IDLE);
     tokio::pin!(idle);
     loop {
@@ -224,9 +226,9 @@ async fn connection(app: Arc<App>, socket: WebSocket) {
                 // arrival time, for the clock check's answer
                 let received = clock::now_precise();
                 let t = Instant::now();
-                allowance = (allowance + t.duration_since(refilled).as_secs_f64() * MSG_RATE).min(MSG_BURST) - 1.0;
+                allowance = (allowance + t.duration_since(refilled).as_secs_f64() * rate).min(burst) - 1.0;
                 refilled = t;
-                if allowance < 0.0 {
+                if rate > 0.0 && allowance < 0.0 {
                     warn!("a client sent messages faster than allowed: disconnected");
                     break;
                 }
