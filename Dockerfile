@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     xx-verify --static "$bin" && \
     cp "$bin" /stremiosync-server
 
-FROM alpine:3.24
+FROM alpine:3.25
 ARG VERSION=
 LABEL org.opencontainers.image.title="StremioSync server" \
       org.opencontainers.image.description="Watch-together rooms for the StremioSync Stremio Enhanced plugin" \
