@@ -36,8 +36,10 @@ The published image is `docker.io/logicalkarma/stremiosync`.
 **Kubernetes (Helm):**
 
 ```sh
-helm install sync deploy/helm/stremiosync -n media --create-namespace --set password.value=change-me
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n media --create-namespace --set password.value=change-me
 ```
+
+Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
 
 The chart exposes the HTTP port through a Service (`ClusterIP` by default, or `NodePort`/`LoadBalancer`) and can add an Ingress.
 

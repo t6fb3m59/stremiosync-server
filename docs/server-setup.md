@@ -17,7 +17,7 @@ docker build -t stremiosync .
 docker run -d --name stremiosync --restart unless-stopped -p 47801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
 ```
 
-**Kubernetes:** `helm install sync deploy/helm/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`.
+**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`.
 
 ## Putting TLS in front: examples
 
@@ -92,7 +92,7 @@ server {
 
 **Kubernetes:** point your existing Ingress / Gateway / LoadBalancer TLS at the Service port 47801 (WebSocket support on, with long idle timeouts), or turn on the chart's Ingress. With ingress-nginx it comes with the settings above (hour-long timeouts, HTTPS redirect, per-address limits, a 64 KB body cap; `ingress.nginxDefaults=false` for other controllers):
 ```sh
-helm install sync deploy/helm/stremiosync --set password.value=change-me \
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me \
   --set ingress.enabled=true --set 'ingress.hosts[0].host=watch.example.org' \
   --set 'ingress.tls[0].secretName=watch-tls' --set 'ingress.tls[0].hosts[0]=watch.example.org'
 ```
