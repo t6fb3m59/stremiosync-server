@@ -1,6 +1,18 @@
-StremioSync server {{ .Chart.AppVersion }} is deployed as {{ include "stremiosync.fullname" . }}.
+{{- $svc := include "stremiosync.fullname" . -}}
+StremioSync server {{ .Chart.AppVersion }} is deployed as {{ $svc }}.
 
-It serves plain HTTP + WebSocket on Service port {{ .Values.service.port }} ({{ .Values.service.type }}).
+{{ if and (eq .Values.service.type "NodePort") .Values.service.nodePort -}}
+It serves plain HTTP + WebSocket on port {{ .Values.service.nodePort }} of every node: point your reverse proxy at
+http://<node-ip>:{{ .Values.service.nodePort }}.
+{{- else if eq .Values.service.type "NodePort" -}}
+It serves plain HTTP + WebSocket on a node port Kubernetes picked. Find it with:
+  kubectl get svc {{ $svc }} -n {{ .Release.Namespace }} -o jsonpath='{.spec.ports[0].nodePort}'
+{{- else if eq .Values.service.type "LoadBalancer" -}}
+It serves plain HTTP + WebSocket on port {{ .Values.service.port }} of the load balancer's address. Find it with:
+  kubectl get svc {{ $svc }} -n {{ .Release.Namespace }}
+{{- else -}}
+It serves plain HTTP + WebSocket on port {{ .Values.service.port }} inside the cluster only (ClusterIP).
+{{- end }}
 Health: GET /health   WebSocket: /ws
 
 {{- if .Values.ingress.enabled }}
