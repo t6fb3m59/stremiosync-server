@@ -7,6 +7,6 @@ Issues and PRs are welcome.
 - **Never log personal data:** no names, IDs, titles or IP addresses.
 - **Changing the wire format?** The protocol is shared with the plugin, which runs the same room logic for Nostr rooms. Bump `PROTO_VERSION` (and the plugin's `PROTO`), update the [protocol doc](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md), and change the plugin to match.
 
-Please test with the plugin on a real Stremio Enhanced install before tagging a release.
+If your change affects the plugin, test it with the plugin on a real Stremio Enhanced install.
 
 By contributing, you agree that your contributions are licensed under the [GNU AGPL v3 or later](LICENSE), like the rest of the project.
