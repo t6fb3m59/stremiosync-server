@@ -42,7 +42,7 @@ helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --cre
 
 Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
 
-**Kubernetes with automatic updates** (needs [Keel](https://keel.sh)):
+**Kubernetes (Helm) with automatic updates** (needs [Keel](https://keel.sh)):
 
 ```sh
 helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \

@@ -31,9 +31,19 @@ helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --cre
   --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801
 ```
 
-That publishes the server on port 30801 of every node: point your reverse proxy at `http://<node-ip>:30801` (the node's address, even when the proxy runs on that node). Without the two `service` settings the Service stays `ClusterIP`, reachable only inside the cluster, for an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. For updates without you, see [automatic updates](#automatic-updates).
+That publishes the server on port 30801 of every node: point your reverse proxy at `http://<node-ip>:30801` (the node's address, even when the proxy runs on that node). Without the two `service` settings the Service stays `ClusterIP`, reachable only inside the cluster, for an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`.
 
-To remove it:
+**Kubernetes (Helm) with automatic updates** (needs [Keel](https://keel.sh)):
+
+```sh
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
+  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801 \
+  --set autoUpdate.keel=true
+```
+
+It follows every new release and keeps viewers in their rooms through each update; see [automatic updates](#automatic-updates) to choose which releases.
+
+To remove either:
 
 ```sh
 helm uninstall sync -n stremiosync        # the server, its Service and the room snapshot volume
