@@ -2,63 +2,137 @@
 //! Creating and joining rooms, who the host is, and members' details.
 
 use super::*;
+use crate::auth::{self, Verifier};
+use crate::hub::msg::Hello;
 use crate::hub::{EMPTY_ROOM_MS, HOST_GRACE_MS, JoinError, Limits, Outlet};
+use serde_json::Value;
+
+const SALT: &[u8] = b"test-salt-123456";
+
+fn password_hub() -> Hub {
+    Hub::new(Some(Verifier::new("secret", SALT, 1000)))
+}
+
+/// A hello proving `password` on the connection with this `hi` nonce.
+fn proved(password: &str, server_nonce: &str, client_nonce: &str) -> Hello {
+    let am = auth::auth_message(server_nonce, client_nonce);
+    let proof = auth::client_proof(&auth::client_key(&auth::salted_password(password, SALT, 1000)), &am);
+    let mut h = hello(&format!(
+        r#"{{"t":"hello","v":1,"create":true,"auth":{{"nonce":"{client_nonce}","proof":"{}"}}}}"#,
+        auth::encode(&proof)
+    ));
+    h.server_nonce = server_nonce.into();
+    h
+}
 
 #[test]
-fn wrong_password_rejected() {
-    let hub = Hub::new("secret");
+fn the_right_password_joins_and_the_server_proves_it_too() {
+    let hub = password_hub();
+    let (o, mut r) = Outlet::new();
+    hub.join(&proved("secret", "server-nonce-1", "client-nonce-1"), o, 0)
+        .unwrap();
+    let welcome = last_of(&drain(&mut r), "welcome");
+    let am = auth::auth_message("server-nonce-1", "client-nonce-1");
+    let expected = auth::server_signature(&auth::server_key(&auth::salted_password("secret", SALT, 1000)), &am);
+    assert_eq!(welcome["serverSig"], auth::encode(&expected));
+    // an open server sends none
+    let (o, mut r) = Outlet::new();
+    Hub::new(None)
+        .join(&hello(r#"{"t":"hello","v":1,"create":true}"#), o, 0)
+        .unwrap();
+    assert!(last_of(&drain(&mut r), "welcome").get("serverSig").is_none());
+}
+
+#[test]
+fn wrong_replayed_or_malformed_proofs_are_refused() {
+    let hub = password_hub();
     let (o, _r) = Outlet::new();
-    let key = |k: &str| hello(&format!(r#"{{"t":"hello","v":1,"create":true,"passKey":"{k}"}}"#));
-    // a wrong password's key, the password itself, garbage, nothing: all refused
-    for k in [
-        hex::encode(crate::hub::pass_key("nope")),
-        "secret".into(),
-        "zz".into(),
-        String::new(),
-    ] {
-        assert_eq!(
-            hub.join(&key(&k), o.clone(), 0).unwrap_err(),
-            JoinError::Password,
-            "{k}"
-        );
-    }
-    // the key, as the plugin sends it: hex SHA-256 of the prefix and the password
-    assert_eq!(
-        hex::encode(crate::hub::pass_key("secret")),
-        "e52a75b80faf73d1043c5c1ef922a92f13361c56d42c449d1761fd4f471b51bd"
+    let refused = |h: &Hello| hub.join(h, o.clone(), 0).unwrap_err() == JoinError::Password;
+    assert!(
+        refused(&proved("nope", "server-nonce-1", "client-nonce-1")),
+        "wrong password"
     );
-    hub.join(
-        &key("E52A75B80FAF73D1043C5C1EF922A92F13361C56D42C449D1761FD4F471B51BD"),
-        o,
-        0,
-    )
-    .unwrap(); // hex in any case
+    // a right proof made for another connection's nonce: a replay
+    let mut replay = proved("secret", "server-nonce-1", "client-nonce-1");
+    replay.server_nonce = "server-nonce-2".into();
+    assert!(refused(&replay), "replayed");
+    // no server nonce, a client nonce too short or too long, garbage
+    let mut h = proved("secret", "server-nonce-1", "client-nonce-1");
+    h.server_nonce.clear();
+    assert!(refused(&h), "no server nonce");
+    assert!(
+        refused(&proved("secret", "server-nonce-1", "short")),
+        "short client nonce"
+    );
+    assert!(
+        refused(&proved("secret", "server-nonce-1", &"n".repeat(65))),
+        "long client nonce"
+    );
+    for proof in ["", "secret", "!!!", "AAAA"] {
+        let mut h = hello(&format!(
+            r#"{{"t":"hello","v":1,"create":true,"auth":{{"nonce":"client-nonce-1","proof":"{proof}"}}}}"#
+        ));
+        h.server_nonce = "server-nonce-1".into();
+        assert!(refused(&h), "proof {proof:?}");
+    }
+    // the password itself in any field
+    assert!(refused(&hello(
+        r#"{"t":"hello","v":1,"create":true,"passKey":"secret"}"#
+    )));
+    // still works afterwards
+    hub.join(&proved("secret", "server-nonce-3", "client-nonce-3"), o, 0)
+        .unwrap();
+}
+
+#[test]
+fn asking_without_a_proof_is_not_a_guess() {
+    use crate::hub::GUESS_BURST;
+    let hub = password_hub();
+    let (o, _r) = Outlet::new();
+    for _ in 0..(GUESS_BURST as usize * 3) {
+        let e = hub
+            .join(&hello(r#"{"t":"hello","v":1,"create":true}"#), o.clone(), 0)
+            .unwrap_err();
+        assert_eq!(e, JoinError::Password);
+    }
+    hub.join(&proved("secret", "server-nonce-1", "client-nonce-1"), o, 0)
+        .unwrap();
 }
 
 #[test]
 fn guessing_passwords_is_limited() {
     use crate::hub::{GUESS_BURST, GUESS_REFILL_MS};
-    let hub = Hub::new("secret");
+    let hub = password_hub();
     let (o, _r) = Outlet::new();
-    let key = |pw: &str| {
-        hello(&format!(
-            r#"{{"t":"hello","v":1,"create":true,"passKey":"{}"}}"#,
-            hex::encode(crate::hub::pass_key(pw))
-        ))
-    };
-    for _ in 0..GUESS_BURST as usize {
-        assert_eq!(hub.join(&key("guess"), o.clone(), 0).unwrap_err(), JoinError::Password);
+    for i in 0..GUESS_BURST as usize {
+        let h = proved("guess", "server-nonce-1", &format!("client-nonce-{i}"));
+        assert_eq!(hub.join(&h, o.clone(), 0).unwrap_err(), JoinError::Password);
     }
     // the allowance is used up: checks pause, for the right password too
-    assert_eq!(hub.join(&key("guess"), o.clone(), 0).unwrap_err(), JoinError::Busy);
-    assert_eq!(hub.join(&key("secret"), o.clone(), 0).unwrap_err(), JoinError::Busy);
+    let right = || proved("secret", "server-nonce-1", "client-nonce-x");
+    assert_eq!(
+        hub.join(&proved("guess", "server-nonce-1", "client-nonce-y"), o.clone(), 0)
+            .unwrap_err(),
+        JoinError::Busy
+    );
+    assert_eq!(hub.join(&right(), o.clone(), 0).unwrap_err(), JoinError::Busy);
     // and come back over time
-    hub.join(&key("secret"), o, GUESS_REFILL_MS as i64).unwrap();
+    hub.join(&right(), o, GUESS_REFILL_MS as i64).unwrap();
+}
+
+#[test]
+fn hi_tells_whether_a_password_is_needed() {
+    let open: Value = serde_json::from_str(Hub::new(None).hi("n0nce").as_str()).unwrap();
+    assert_eq!(open, serde_json::json!({"t":"hi","v":1}));
+    let hi: Value = serde_json::from_str(password_hub().hi("n0nce").as_str()).unwrap();
+    assert_eq!(hi["auth"]["iter"], 1000);
+    assert_eq!(hi["auth"]["nonce"], "n0nce");
+    assert_eq!(auth::decode(hi["auth"]["salt"].as_str().unwrap()).unwrap(), SALT);
 }
 
 #[test]
 fn knowing_a_public_id_does_not_take_over_a_slot() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (host, mut host_rx) = join(
         &hub,
         r#"{"t":"hello","v":1,"create":true,"id":"host-secret-1","name":"H"}"#,
@@ -80,7 +154,7 @@ fn knowing_a_public_id_does_not_take_over_a_slot() {
 
 #[test]
 fn reconnect_takes_over_slot_and_keeps_order() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (s1, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"aaaaaaaa"}"#, 1);
     let (_b, mut rb) = join(
         &hub,
@@ -109,7 +183,7 @@ fn reconnect_takes_over_slot_and_keeps_order() {
 
 #[test]
 fn host_only_mode_reverts_guests() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
         r#"{"t":"hello","v":1,"create":true,"mode":"host","id":"hhhhhhhh"}"#,
@@ -136,7 +210,7 @@ fn host_only_mode_reverts_guests() {
 
 #[test]
 fn crown_moves_after_grace() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"hhhhhhhh"}"#, 0);
     let (guest, mut rg) = join(
         &hub,
@@ -155,7 +229,7 @@ fn crown_moves_after_grace() {
 fn full_server_closes_oldest_empty_room() {
     const MAX_ROOMS: usize = 20;
     let hub = Hub::with_limits(
-        "",
+        None,
         Limits {
             rooms: MAX_ROOMS,
             ..Default::default()
@@ -184,7 +258,7 @@ fn full_server_closes_oldest_empty_room() {
 #[test]
 fn limits_of_zero_mean_no_limit() {
     let hub = Hub::with_limits(
-        "",
+        None,
         Limits {
             rooms: 0,
             members: 0,
@@ -206,7 +280,7 @@ fn limits_of_zero_mean_no_limit() {
 #[test]
 fn a_full_room_turns_newcomers_away_but_takes_members_back() {
     let hub = Hub::with_limits(
-        "",
+        None,
         Limits {
             members: 2,
             ..Default::default()
@@ -226,7 +300,7 @@ fn a_full_room_turns_newcomers_away_but_takes_members_back() {
 
 #[test]
 fn empty_rooms_expire() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (s, _) = join(&hub, r#"{"t":"hello","v":1,"create":true}"#, 0);
     hub.leave(&s, 0);
     hub.tick(EMPTY_ROOM_MS);
@@ -237,7 +311,7 @@ fn empty_rooms_expire() {
 
 #[test]
 fn pictures_are_stremio_pictures_only_and_follow_changes() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (s, mut r) = join(&hub, r#"{"t":"hello","v":1,"create":true,"avatar":7}"#, 0);
     assert_eq!(last_room(&drain(&mut r))["members"][0]["avatar"], 7);
     // a URL (or anything else) is ignored, and doesn't stop the member from joining
@@ -335,7 +409,7 @@ fn only_the_host_sets_the_rules() {
 
 #[test]
 fn another_protocol_version_is_refused_clearly() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (o, _r) = Outlet::new();
     let old = hello(r#"{"t":"hello","v":2,"create":true}"#);
     let e = hub.join(&old, o, 0).unwrap_err();

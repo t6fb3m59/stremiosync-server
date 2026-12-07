@@ -12,14 +12,14 @@ The server serves **plain HTTP + WebSocket** (`/ws` for the plugin, `/health` fo
 docker compose up -d --build
 ```
 
-That publishes port 30801 on this machine only (`127.0.0.1`), for a reverse proxy on the same machine; drop `127.0.0.1:` in `docker-compose.yml` if your proxy runs elsewhere. Set `STREMIOSYNC_PASSWORD` there too.
+That publishes port 30801 on this machine only (`127.0.0.1`), for a reverse proxy on the same machine; drop `127.0.0.1:` in `docker-compose.yml` if your proxy runs elsewhere. For a password, see [Password](#password).
 
 **Plain Docker:**
 
 ```sh
 docker build -t stremiosync .
 docker run -d --name stremiosync --restart unless-stopped \
-  -p 127.0.0.1:30801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
+  -p 127.0.0.1:30801:47801 stremiosync
 ```
 
 As with Compose, `127.0.0.1:` keeps the plain HTTP port to this machine; drop it if your proxy runs elsewhere.
@@ -28,7 +28,7 @@ As with Compose, `127.0.0.1:` keeps the plain HTTP port to this machine; drop it
 
 ```sh
 helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
-  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801
+  --set service.type=NodePort --set service.nodePort=30801
 ```
 
 That publishes the server on port 30801 of every node: point your reverse proxy at `http://<node-ip>:30801` (the node's address, even when the proxy runs on that node). Without the two `service` settings the Service stays `ClusterIP`, reachable only inside the cluster, for an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`.
@@ -37,8 +37,7 @@ That publishes the server on port 30801 of every node: point your reverse proxy 
 
 ```sh
 helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
-  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801 \
-  --set autoUpdate.keel=true
+  --set service.type=NodePort --set service.nodePort=30801 --set autoUpdate.keel=true
 ```
 
 It follows every new release and keeps viewers in their rooms through each update; see [automatic updates](#automatic-updates) to choose which releases.
@@ -62,6 +61,18 @@ With [Keel](https://keel.sh) in the cluster, `--set autoUpdate.keel=true` lets K
 - **Rooms survive the update:** with auto-updates on, the chart also turns on `roomSnapshot`, a small volume (`roomSnapshot.size`, 128 Mi) where the rooms are [saved on shutdown and loaded on start](#keeping-rooms-through-restarts), so viewers are back in their room a moment after each update. It needs a default StorageClass (or `roomSnapshot.storageClass`). `roomSnapshot.enabled=false` turns it off; `true` turns it on without auto-updates.
 - **The chart itself:** Keel updates the image only. A new chart version is still a `helm upgrade`; set `image.tag` to the version you upgrade to, or leave it empty to follow the chart.
 
+## Password
+
+Optional. Without one, anyone who knows your server's address can open rooms on it, though nobody gets into a room without its code. With one, only the people you give it to can use the server.
+
+Set it as `STREMIOSYNC_PASSWORD`:
+
+- **Docker Compose:** in `docker-compose.yml`, `STREMIOSYNC_PASSWORD: "your password"`.
+- **Plain Docker:** add `-e STREMIOSYNC_PASSWORD='your password'` to `docker run`.
+- **Kubernetes (Helm):** `--set password.value='your password'` (the chart keeps it in a Secret), or your own Secret with `--set password.existingSecret=<name>`.
+
+Viewers enter it in Stremio Enhanced under Settings → Plugins → StremioSync → **Servers**, next to your server, and the plugin checks it with the server straight away. The password never goes over the network: the plugin and the server prove to each other that they know it (SCRAM-SHA-256, the standard login scheme PostgreSQL uses too; details in the [protocol](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md#server-passwords)). To change it, set the new one and restart the server; viewers enter the new one once.
+
 ## Configuration
 
 Set with environment variables or the matching flags (`stremiosync-server --help`). In the Helm chart: `password`, `origins`, `limits.*` and `roomSnapshot.*` (see its `values.yaml`).
@@ -69,7 +80,7 @@ Set with environment variables or the matching flags (`stremiosync-server --help
 | Environment variable | Flag | Default | Description |
 |---|---|---|---|
 | `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
-| `STREMIOSYNC_PASSWORD` | `--password` | empty | Server password; recommended whenever the server is reachable from the internet |
+| `STREMIOSYNC_PASSWORD` | `--password` | empty (open) | Server password; see [Password](#password). Recommended whenever the server is reachable from the internet |
 | `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
 | `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
 | `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
@@ -169,7 +180,7 @@ server {
 
 ```sh
 helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
-  --set password.value=change-me --set ingress.enabled=true \
+  --set ingress.enabled=true \
   --set 'ingress.hosts[0].host=watch.example.org' \
   --set 'ingress.tls[0].secretName=stremiosync-tls' --set 'ingress.tls[0].hosts[0]=watch.example.org'
 ```

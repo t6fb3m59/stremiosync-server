@@ -21,7 +21,7 @@ roomSnapshot:
   size: 128Mi
   storageClass: ""            # empty: the cluster's default
 
-# Server password, asked once in the plugin. Recommended when exposed.
+# Server password, entered once in the plugin's settings. Recommended when exposed.
 password:
   value: ""                   # stored in a Secret created by the chart
   existingSecret: ""          # or use your own Secret...

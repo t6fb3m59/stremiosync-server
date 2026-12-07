@@ -16,9 +16,10 @@ pub struct Hello {
     pub name: String,
     /// Secret, 8-64 characters; others only see a hash of it.
     pub id: String,
-    /// Hex SHA-256 of `PASS_KEY_PREFIX` + password.
-    #[serde(rename = "passKey")]
-    pub pass_key: String,
+    pub auth: Option<HelloAuth>,
+    /// From the server's `hi`, never read from the client.
+    #[serde(skip)]
+    pub server_nonce: String,
     pub room: String,
     pub create: bool,
     pub mode: String,
@@ -29,6 +30,13 @@ pub struct Hello {
     pub max_diff: Option<f64>,
     /// Any JSON value, so a bad avatar is ignored instead of dropping the message.
     pub avatar: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct HelloAuth {
+    pub nonce: String,
+    pub proof: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -195,11 +203,20 @@ pub struct RoomView {
 #[derive(Debug, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum ServerMsg<'a> {
+    /// First message on every connection, before the client's hello.
+    Hi {
+        v: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        auth: Option<HiAuth<'a>>,
+    },
     Welcome {
         you: &'a str,
         room: &'a str,
         v: u32,
         srv: i64,
+        /// Proof that the server knows the password too.
+        #[serde(rename = "serverSig", skip_serializing_if = "Option::is_none")]
+        server_sig: Option<String>,
     },
     /// With the room view when both changed, so they arrive together.
     State {
@@ -222,6 +239,14 @@ pub enum ServerMsg<'a> {
     },
     /// The server is about to restart with its rooms saved: reconnect soon.
     Restart,
+}
+
+/// What a password proof needs.
+#[derive(Debug, Serialize)]
+pub struct HiAuth<'a> {
+    pub salt: String,
+    pub iter: u32,
+    pub nonce: &'a str,
 }
 
 pub fn encode(msg: &ServerMsg) -> Utf8Bytes {

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use stremiosync_server::{Config, Limits, VERSION, bind, healthcheck, serve, shutdown_signal};
+use stremiosync_server::{Config, Limits, VERSION, Verifier, bind, healthcheck, serve, shutdown_signal};
 use tracing::{error, info};
 
 /// Watch-together rooms for the StremioSync plugin. Plain HTTP + WebSocket; put TLS in front.
@@ -83,6 +83,8 @@ async fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
+    let password = (!cli.password.is_empty()).then(|| Verifier::generate(&cli.password));
+
     let listener = match bind(&cli.listen).await {
         Ok(l) => l,
         Err(e) => {
@@ -96,11 +98,11 @@ async fn main() -> ExitCode {
         .unwrap_or(cli.listen.clone());
     info!(
         "StremioSync server {VERSION} on http://{addr} (password={})",
-        !cli.password.is_empty()
+        password.is_some()
     );
 
     let config = Config {
-        password: cli.password,
+        password,
         limits: Limits {
             rooms: cli.max_rooms,
             members: cli.max_members,

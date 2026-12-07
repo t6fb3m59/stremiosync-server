@@ -13,12 +13,12 @@ use axum::extract::ws::Utf8Bytes;
 use rand::seq::IndexedRandom;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, mpsc};
 use tracing::info;
 
+use crate::auth::{self, Verifier};
 pub use crate::clock::now_ms;
-use msg::{ClientMsg, Hello, ServerMsg, encode};
+use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
 pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, Media, Mode, PauseWhen, PlayState};
 use room::{Member, Room};
 
@@ -124,7 +124,10 @@ pub enum JoinError {
 impl JoinError {
     pub fn message(self, code: &str) -> Utf8Bytes {
         let (c, msg) = match self {
-            JoinError::Password => ("password", "Wrong server password".to_string()),
+            JoinError::Password => (
+                "password",
+                "This server needs its password: wrong or not given".to_string(),
+            ),
             JoinError::NoRoom => ("noroom", format!("No room with code {code} on this server")),
             JoinError::ServerFull => ("full", "This server has too many rooms open".to_string()),
             JoinError::RoomFull => ("full", "This room is full".to_string()),
@@ -152,7 +155,7 @@ struct State {
 
 pub struct Hub {
     limits: Limits,
-    pass_key: Option<[u8; 32]>,
+    password: Option<Verifier>,
     state: Mutex<State>,
     /// Wrong passwords allowed now. Server-wide, since client addresses are never read.
     guesses: Mutex<(f64, i64)>,
@@ -161,17 +164,6 @@ pub struct Hub {
 /// 20 wrong passwords at once, then one every 3 s.
 pub const GUESS_BURST: f64 = 20.0;
 pub const GUESS_REFILL_MS: f64 = 3000.0;
-
-fn sha256(s: &str) -> [u8; 32] {
-    Sha256::digest(s.as_bytes()).into()
-}
-
-/// Clients only ever send a key derived from the password, never the password itself.
-pub const PASS_KEY_PREFIX: &str = "stremiosync-server-password:";
-
-pub fn pass_key(password: &str) -> [u8; 32] {
-    sha256(&format!("{PASS_KEY_PREFIX}{password}"))
-}
 
 /// Public member id: a hash of the client's secret id.
 pub fn public_id(secret: &str) -> String {
@@ -265,14 +257,14 @@ fn client_time(at: f64, now: i64) -> i64 {
 }
 
 impl Hub {
-    pub fn new(password: &str) -> Self {
+    pub fn new(password: Option<Verifier>) -> Self {
         Self::with_limits(password, Limits::default())
     }
 
-    pub fn with_limits(password: &str, limits: Limits) -> Self {
+    pub fn with_limits(password: Option<Verifier>, limits: Limits) -> Self {
         Self {
             limits,
-            pass_key: (!password.is_empty()).then(|| pass_key(password)),
+            password,
             state: Mutex::new(State::default()),
             guesses: Mutex::new((GUESS_BURST, 0)),
         }
@@ -334,6 +326,20 @@ impl Hub {
         }
     }
 
+    pub fn has_password(&self) -> bool {
+        self.password.is_some()
+    }
+
+    /// The first message on a new connection.
+    pub fn hi(&self, nonce: &str) -> Utf8Bytes {
+        let auth = self.password.as_ref().map(|v| HiAuth {
+            salt: auth::encode(&v.salt),
+            iter: v.iterations,
+            nonce,
+        });
+        encode(&ServerMsg::Hi { v: PROTO_VERSION, auth })
+    }
+
     pub fn room_count(&self) -> usize {
         self.lock().rooms.len()
     }
@@ -343,19 +349,26 @@ impl Hub {
         if hello.v != f64::from(PROTO_VERSION) {
             return Err(JoinError::Version);
         }
-        if let Some(want) = &self.pass_key {
+        let mut server_sig = None;
+        if let Some(v) = &self.password {
+            // no proof: the client is asking whether a password is needed, which isn't a guess
+            let Some(a) = hello.auth.as_ref().filter(|a| !a.proof.is_empty()) else {
+                return Err(JoinError::Password);
+            };
             let mut g = self.guesses.lock().unwrap_or_else(|e| e.into_inner());
             g.0 = (g.0 + (now - g.1).max(0) as f64 / GUESS_REFILL_MS).min(GUESS_BURST);
             g.1 = now;
             if g.0 < 1.0 {
                 return Err(JoinError::Busy); // the right password too, or guessing would go on
             }
-            // constant-time comparison of fixed-size keys
-            let got = <[u8; 32]>::try_from(hex::decode(hello.pass_key.trim()).unwrap_or_default().as_slice())
-                .unwrap_or([0; 32]);
-            if !bool::from(got.ct_eq(want)) {
-                g.0 -= 1.0;
-                return Err(JoinError::Password);
+            let am = auth::auth_message(&hello.server_nonce, &a.nonce);
+            let ok = (8..=64).contains(&a.nonce.len()) && !hello.server_nonce.is_empty();
+            match auth::decode(&a.proof).filter(|_| ok).and_then(|p| v.check(&am, &p)) {
+                Some(sig) => server_sig = Some(auth::encode(&sig)),
+                None => {
+                    g.0 -= 1.0;
+                    return Err(JoinError::Password);
+                }
             }
         }
         let secret = if (8..=64).contains(&hello.id.len()) {
@@ -475,6 +488,7 @@ impl Hub {
             room: &code,
             v: PROTO_VERSION,
             srv: now,
+            server_sig,
         }));
         room.dirty = true;
         room.flush_view();

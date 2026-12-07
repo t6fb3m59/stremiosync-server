@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use stremiosync_server::hub::{PROTO_VERSION, now_ms};
-use stremiosync_server::{Config, serve};
+use stremiosync_server::{Config, Verifier, auth, serve};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
@@ -14,14 +14,15 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// the key the plugin sends for the password "pw": hex SHA-256 of "stremiosync-server-password:pw"
-const PW_KEY: &str = "c75824a8ea2591cb1b6a89defa47908b65a03e72546f50503f108ad060832655";
+/// Test servers with a password use "pw" (few iterations, to keep the tests quick).
+const PASSWORD: &str = "pw";
+const ITER: u32 = 1000;
 
 async fn start(password: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let config = Config {
-        password: password.into(),
+        password: (!password.is_empty()).then(|| Verifier::new(password, b"protocol-salt-01", ITER)),
         limits: Default::default(),
         state_file: None,
         extra_origins: vec![],
@@ -80,10 +81,43 @@ async fn expect_room(ws: &mut Ws) -> Value {
     if v["t"] == "room" { v } else { v["room"].clone() }
 }
 
-async fn hello(addr: &str, v: Value) -> (Ws, Value) {
+/// The plugin's side of the login: the hello's `auth`, and the signature to expect back.
+fn prove(hi: &Value, password: &str, client_nonce: &str) -> (Value, String) {
+    let a = &hi["auth"];
+    let salt = auth::decode(a["salt"].as_str().unwrap()).unwrap();
+    let salted = auth::salted_password(password, &salt, a["iter"].as_u64().unwrap() as u32);
+    let am = auth::auth_message(a["nonce"].as_str().unwrap(), client_nonce);
+    let proof = auth::client_proof(&auth::client_key(&salted), &am);
+    let sig = auth::server_signature(&auth::server_key(&salted), &am);
+    (
+        json!({"nonce": client_nonce, "proof": auth::encode(&proof)}),
+        auth::encode(&sig),
+    )
+}
+
+/// Connects and reads the server's `hi`.
+async fn open(addr: &str) -> (Ws, Value) {
     let mut ws = connect(addr, "https://web.stremio.com").await.unwrap();
+    let hi = expect(&mut ws, "hi").await;
+    (ws, hi)
+}
+
+/// Joins as the plugin does, password and all.
+async fn hello(addr: &str, mut v: Value) -> (Ws, Value) {
+    let (mut ws, hi) = open(addr).await;
+    let mut sig = None;
+    if hi.get("auth").is_some() {
+        let (a, s) = prove(&hi, PASSWORD, "client-nonce-01");
+        v["auth"] = a;
+        sig = Some(s);
+    }
     send(&mut ws, v).await;
     let welcome = expect(&mut ws, "welcome").await;
+    assert_eq!(
+        welcome.get("serverSig").and_then(Value::as_str),
+        sig.as_deref(),
+        "the server's proof"
+    );
     (ws, welcome)
 }
 
@@ -106,6 +140,7 @@ async fn http_endpoints() {
     );
     let body: Value = serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(body["app"], "stremiosync");
+    assert_eq!(body["password"], false);
     assert_eq!(body["rooms"], 0);
 
     let listen = addr.clone();
@@ -123,17 +158,68 @@ async fn foreign_origin_rejected() {
 }
 
 #[tokio::test]
+async fn hi_comes_first_and_says_whether_a_password_is_needed() {
+    let (_ws, hi) = open(&start("").await).await;
+    assert_eq!(hi, json!({"t":"hi","v":PROTO_VERSION}));
+    let addr = start("pw").await;
+    let (_ws, hi) = open(&addr).await;
+    assert_eq!(hi["auth"]["iter"], ITER);
+    assert_eq!(
+        auth::decode(hi["auth"]["salt"].as_str().unwrap()).unwrap(),
+        b"protocol-salt-01"
+    );
+    // a fresh nonce on every connection
+    let (_ws2, hi2) = open(&addr).await;
+    assert_ne!(hi["auth"]["nonce"], hi2["auth"]["nonce"]);
+    assert!(auth::decode(hi["auth"]["nonce"].as_str().unwrap()).unwrap().len() >= 16);
+    // and /health says so too
+    let mut s = TcpStream::connect(&addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    s.write_all(b"GET /health HTTP/1.0\r\n\r\n").await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    let body: Value = serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["password"], true);
+}
+
+#[tokio::test]
 async fn join_errors() {
     let addr = start("pw").await;
-    let mut ws = connect(&addr, "https://web.stremio.com").await.unwrap();
-    send(&mut ws, json!({"t":"hello","v":1,"passKey":"0000000000000000000000000000000000000000000000000000000000000000","create":true})).await;
+    // no proof: told a password is needed
+    let (mut ws, _) = open(&addr).await;
+    send(&mut ws, json!({"t":"hello","v":1,"create":true})).await;
     assert_eq!(expect(&mut ws, "error").await["code"], "password");
-
-    let mut ws = connect(&addr, "https://web.stremio.com").await.unwrap();
-    send(&mut ws, json!({"t":"hello","v":1,"passKey":PW_KEY,"room":"zzzzzz"})).await;
+    // a wrong password
+    let (mut ws, hi) = open(&addr).await;
+    send(
+        &mut ws,
+        json!({"t":"hello","v":1,"create":true,"auth":prove(&hi, "nope", "client-nonce-01").0}),
+    )
+    .await;
+    assert_eq!(expect(&mut ws, "error").await["code"], "password");
+    // a right proof from another connection, replayed
+    let (_old, old_hi) = open(&addr).await;
+    let (mut ws, _) = open(&addr).await;
+    send(
+        &mut ws,
+        json!({"t":"hello","v":1,"create":true,"auth":prove(&old_hi, "pw", "client-nonce-01").0}),
+    )
+    .await;
+    assert_eq!(expect(&mut ws, "error").await["code"], "password");
+    // the right password, but no such room: what the plugin's settings check expects
+    let (mut ws, hi) = open(&addr).await;
+    send(
+        &mut ws,
+        json!({"t":"hello","v":1,"room":"zzzzzz","auth":prove(&hi, "pw", "client-nonce-01").0}),
+    )
+    .await;
     let e = expect(&mut ws, "error").await;
     assert_eq!(e["code"], "noroom");
     assert_eq!(e["msg"], "No room with code ZZZZZZ on this server");
+    // another protocol version is told so before anything else
+    let (mut ws, _) = open(&addr).await;
+    send(&mut ws, json!({"t":"hello","v":2,"create":true})).await;
+    assert_eq!(expect(&mut ws, "error").await["code"], "version");
 }
 
 #[tokio::test]
@@ -141,7 +227,7 @@ async fn create_join_and_sync() {
     let addr = start("pw").await;
     let (mut host, w) = hello(
         &addr,
-        json!({"t":"hello","v":1,"name":"Host","id":"host-0001","passKey":PW_KEY,"create":true,"mode":"host"}),
+        json!({"t":"hello","v":1,"name":"Host","id":"host-0001","create":true,"mode":"host"}),
     )
     .await;
     let code = w["room"].as_str().unwrap().to_string();
@@ -155,7 +241,7 @@ async fn create_join_and_sync() {
     let typed = format!("{}-{}", &code[..3], &code[3..]).to_lowercase();
     let (mut guest, gw) = hello(
         &addr,
-        json!({"t":"hello","v":1,"name":"Guest","id":"guest-001","passKey":PW_KEY,"room":typed}),
+        json!({"t":"hello","v":1,"name":"Guest","id":"guest-001","room":typed}),
     )
     .await;
     assert_eq!(gw["room"], code.as_str());

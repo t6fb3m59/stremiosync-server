@@ -70,7 +70,7 @@ pub fn send(hub: &Hub, who: &Session, json: &str, now: i64) {
 
 /// The host plays "tt1" from 10 s (at 1000 ms) and a guest, Gus, watches along.
 pub fn watching_room(rule: &str) -> (Hub, Session, Session, mpsc::Receiver<Utf8Bytes>) {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
         &format!(r#"{{"t":"hello","v":1,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),

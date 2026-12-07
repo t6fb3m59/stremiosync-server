@@ -425,7 +425,7 @@ fn pausing_during_a_catch_up_wait_ends_it() {
 #[test]
 fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
     // alone, "wait for everyone" on: skip while paused, load there, then play: it plays at once
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (s, mut r) = join(&hub, r#"{"t":"hello","v":1,"create":true,"wait":true}"#, 0);
     send(
         &hub,
@@ -486,7 +486,7 @@ fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
 
 #[test]
 fn alone_the_room_waits_only_for_your_own_loading() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (s, mut r) = join(&hub, r#"{"t":"hello","v":1,"create":true,"wait":true,"maxDiff":5}"#, 0);
     send(
         &hub,
@@ -529,7 +529,7 @@ fn alone_the_room_waits_only_for_your_own_loading() {
 
 #[test]
 fn a_skip_during_a_wait_keeps_waiting_for_whoever_is_picking_a_source() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     let (h, mut rh) = join(&hub, r#"{"t":"hello","v":1,"create":true,"wait":true}"#, 0);
     let (g, _) = join(
         &hub,

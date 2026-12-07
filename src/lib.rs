@@ -2,6 +2,7 @@
 //! StremioSync server: watch-together rooms for the Stremio Enhanced plugin, over plain
 //! HTTP + WebSocket on one port. TLS belongs in front (Stremio only connects to trusted wss://).
 
+pub mod auth;
 pub mod clock;
 pub mod hub;
 
@@ -23,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 
+pub use auth::Verifier;
 pub use hub::Limits;
 use hub::msg::{ClientMsg, pong};
 use hub::{Hub, Outlet, now_ms};
@@ -57,7 +59,8 @@ const BATCH: usize = 32;
 const MAX_PENDING: usize = 256;
 
 pub struct Config {
-    pub password: String,
+    /// None: open to anyone who can reach it.
+    pub password: Option<Verifier>,
     pub limits: Limits,
     /// Rooms are saved here on shutdown (when anyone is connected) and loaded on start.
     pub state_file: Option<PathBuf>,
@@ -97,7 +100,7 @@ pub async fn serve(
     let mut origins: Vec<String> = DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect();
     origins.extend(config.extra_origins);
     let app = Arc::new(App {
-        hub: Hub::with_limits(&config.password, config.limits),
+        hub: Hub::with_limits(config.password, config.limits),
         origins,
         pending: AtomicUsize::new(0),
     });
@@ -209,7 +212,12 @@ async fn root() -> String {
 }
 
 async fn health(State(app): State<Arc<App>>) -> Response {
-    let body = serde_json::json!({"app": "stremiosync", "version": VERSION, "rooms": app.hub.room_count()});
+    let body = serde_json::json!({
+        "app": "stremiosync",
+        "version": VERSION,
+        "password": app.hub.has_password(),
+        "rooms": app.hub.room_count(),
+    });
     // readable from any page: the plugin uses it to recognise a StremioSync server
     (
         [
@@ -244,7 +252,15 @@ async fn connection(app: Arc<App>, socket: WebSocket) {
     if app.pending.fetch_add(1, Ordering::Relaxed) >= MAX_PENDING {
         return; // too many connections waiting to say hello
     }
-    let hello = match timeout(HELLO_TIMEOUT, async {
+    // a fresh nonce per connection: a password proof can't be replayed on another
+    let nonce = auth::nonce();
+    if !matches!(
+        timeout(WRITE_TIMEOUT, sink.send(Message::Text(app.hub.hi(&nonce)))).await,
+        Ok(Ok(()))
+    ) {
+        return;
+    }
+    let mut hello = match timeout(HELLO_TIMEOUT, async {
         while let Some(Ok(msg)) = stream.next().await {
             match msg {
                 Message::Text(t) => return ClientMsg::parse(&t),
@@ -260,6 +276,7 @@ async fn connection(app: Arc<App>, socket: WebSocket) {
         Ok(Some(ClientMsg::Hello(h))) => h,
         _ => return,
     };
+    hello.server_nonce = nonce;
     drop(waiting);
 
     let (outlet, mut outbox) = Outlet::new();
@@ -434,7 +451,7 @@ mod tests {
     #[test]
     fn origins() {
         let app = App {
-            hub: Hub::new(""),
+            hub: Hub::new(None),
             origins: vec!["https://web.stremio.com".into()],
             pending: AtomicUsize::new(0),
         };

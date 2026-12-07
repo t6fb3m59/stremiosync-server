@@ -6,7 +6,7 @@ use crate::hub::{JoinError, RESTORE_GRACE_MS, SNAPSHOT_MAX_AGE_MS};
 
 #[test]
 fn nothing_saved_when_nobody_is_connected() {
-    let hub = Hub::new("");
+    let hub = Hub::new(None);
     assert!(hub.snapshot(0).is_none());
     let (s, _) = join(&hub, r#"{"t":"hello","v":1,"create":true}"#, 0);
     hub.disconnected(&s, 10);
@@ -17,7 +17,7 @@ fn nothing_saved_when_nobody_is_connected() {
 fn a_restarted_server_takes_everyone_back_into_their_room() {
     let (old, host, guest, _) = watching_room("anyone");
     let bytes = old.snapshot(5_000).unwrap();
-    let new = Hub::new("");
+    let new = Hub::new(None);
     assert_eq!(new.restore(&bytes, 20_000), Ok(1));
 
     // nobody back yet, well past the usual offline limit: the room keeps playing and keeps their slots
@@ -54,7 +54,7 @@ fn a_restarted_server_takes_everyone_back_into_their_room() {
 #[test]
 fn restored_slots_expire_after_the_grace() {
     let (old, host, _, _) = watching_room("off");
-    let new = Hub::new("");
+    let new = Hub::new(None);
     new.restore(&old.snapshot(5_000).unwrap(), 6_000).unwrap();
     join(
         &new,
@@ -71,7 +71,7 @@ fn restored_slots_expire_after_the_grace() {
 fn someone_who_never_comes_back_leaves_quietly() {
     // "pause when anyone drops out": leaving during the restart isn't a dropout, the room plays on
     let (old, host, _, _) = watching_room("anyone");
-    let new = Hub::new("");
+    let new = Hub::new(None);
     new.restore(&old.snapshot(5_000).unwrap(), 6_000).unwrap();
     let (h, mut rh) = join(
         &new,
@@ -98,7 +98,7 @@ fn someone_who_never_comes_back_leaves_quietly() {
 fn a_room_nobody_comes_back_to_closes_quietly() {
     let (old, host, _, _) = watching_room("anyone");
     let (other, _) = join(&old, r#"{"t":"hello","v":1,"create":true,"id":"oooooooo"}"#, 0);
-    let new = Hub::new("");
+    let new = Hub::new(None);
     assert_eq!(new.restore(&old.snapshot(5_000).unwrap(), 6_000), Ok(2));
     // only the second room's member comes back
     join(
@@ -121,7 +121,7 @@ fn a_room_nobody_comes_back_to_closes_quietly() {
 fn stale_or_foreign_snapshots_are_refused() {
     let (old, _, _, _) = watching_room("off");
     let bytes = old.snapshot(5_000).unwrap();
-    let new = Hub::new("");
+    let new = Hub::new(None);
     assert!(new.restore(&bytes, 5_000 + SNAPSHOT_MAX_AGE_MS + 1).is_err());
     assert!(new.restore(&bytes, 5_000 - 120_000).is_err(), "from the future");
     assert!(new.restore(b"{}", 5_000).is_err());

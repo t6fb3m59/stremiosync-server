@@ -26,7 +26,7 @@ The server is **not end-to-end encrypted**: it sees names, titles and play/pause
 
 ```sh
 git clone https://github.com/t6fb3m59/stremiosync-server && cd stremiosync-server
-# optional: set STREMIOSYNC_PASSWORD in docker-compose.yml
+# optional: a password, see docs/server-setup.md#password
 docker compose up -d --build
 curl http://localhost:30801/health
 ```
@@ -37,7 +37,7 @@ The published image is `docker.io/logicalkarma/stremiosync`.
 
 ```sh
 helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
-  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801
+  --set service.type=NodePort --set service.nodePort=30801
 ```
 
 Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
@@ -46,13 +46,12 @@ Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the c
 
 ```sh
 helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
-  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801 \
-  --set autoUpdate.keel=true
+  --set service.type=NodePort --set service.nodePort=30801 --set autoUpdate.keel=true
 ```
 
 It follows every new release and keeps viewers in their rooms through each update; see [automatic updates](docs/server-setup.md#automatic-updates) to choose which releases.
 
-Both publish the server on port 30801 of your nodes, for your reverse proxy. The chart can also use an Ingress instead; see the [setup guide](docs/server-setup.md).
+Both publish the server on port 30801 of your nodes, for your reverse proxy. The chart can also use an Ingress instead; see the [setup guide](docs/server-setup.md). To require a password, see [Password](docs/server-setup.md#password).
 
 ## Next steps
 
@@ -61,7 +60,7 @@ Both publish the server on port 30801 of your nodes, for your reverse proxy. The
 
 ## Connecting the plugin
 
-In Stremio Enhanced: Settings → Plugins → StremioSync → **Servers**. Add your server's address (for example `watch.example.org`) and pick it for new rooms. A password is asked for once; the plugin keeps and sends only a key derived from it, never the password itself.
+In Stremio Enhanced: Settings → Plugins → StremioSync → **Servers**. Add your server's address (for example `watch.example.org`) and pick it for new rooms. If the server has a password, a field for it appears next to the server there; the plugin checks it with the server, and proves it on each connection without ever sending it.
 
 The server speaks room protocol version **1**, documented in the plugin's [protocol reference](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md). A plugin speaking another version is refused with a clear message asking to update.
 
