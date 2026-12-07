@@ -17,7 +17,7 @@ docker build -t stremiosync .
 docker run -d --name stremiosync --restart unless-stopped -p 47801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
 ```
 
-**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`.
+**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. With [Keel](https://keel.sh) installed, `--set autoUpdate.keel=true` keeps the server on the newest 1.x image (checked every 5 minutes; `autoUpdate.schedule` changes that). Each update restarts the server, which ends open rooms.
 
 ## Putting TLS in front: examples
 

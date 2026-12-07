@@ -8,6 +8,12 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Let Keel (keel.sh) update the image on its own. A restart ends open rooms.
+autoUpdate:
+  keel: false
+  policy: minor               # minor: any 1.x, never 2.0; patch: 1.0.x only
+  schedule: "@every 5m"       # how often Keel checks for a new image
+
 # Server password, asked once in the plugin. Recommended when exposed.
 password:
   value: ""                   # stored in a Secret created by the chart

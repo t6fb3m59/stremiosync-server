@@ -4,6 +4,12 @@ metadata:
   name: {{ include "stremiosync.fullname" . }}
   labels:
     {{- include "stremiosync.labels" . | nindent 4 }}
+  {{- if .Values.autoUpdate.keel }}
+  annotations:
+    keel.sh/policy: {{ .Values.autoUpdate.policy | quote }}
+    keel.sh/trigger: poll
+    keel.sh/pollSchedule: {{ .Values.autoUpdate.schedule | quote }}
+  {{- end }}
 spec:
   replicas: 1                 # rooms live in memory: exactly one instance
   strategy:
