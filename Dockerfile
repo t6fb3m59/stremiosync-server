@@ -16,7 +16,8 @@ COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY src/ src/
 # empty = the version in Cargo.toml; release builds pass the git tag (a leading "v" is dropped)
 ARG VERSION=
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+# per-platform caches: the platforms build in parallel and would otherwise unpack the same crates at once
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=stremiosync-registry-$TARGETPLATFORM \
     --mount=type=cache,target=/src/target,id=stremiosync-target-$TARGETPLATFORM \
     STREMIOSYNC_VERSION="${VERSION#v}" xx-cargo build --release --locked && \
     bin="target/$(xx-cargo --print-target-triple)/release/stremiosync-server" && \
