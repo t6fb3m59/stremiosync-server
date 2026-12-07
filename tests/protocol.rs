@@ -362,3 +362,34 @@ async fn a_flood_of_messages_closes_the_connection_but_normal_traffic_does_not()
     send(&mut calm, json!({"t":"ping","c":99.0})).await;
     expect(&mut calm, "pong").await;
 }
+
+#[tokio::test]
+async fn messages_up_to_64_kib_get_through_and_bigger_ones_close_the_connection() {
+    let addr = start("").await;
+    let (mut ws, _) = hello(
+        &addr,
+        json!({"t":"hello","v":1,"name":"B","id":"big-00001","create":true}),
+    )
+    .await;
+    // unknown fields are ignored: padding makes a ~60 KiB ping
+    send(&mut ws, json!({"t":"ping","c":1.0,"pad":"x".repeat(60 * 1024)})).await;
+    assert_eq!(expect(&mut ws, "pong").await["c"], 1.0);
+
+    let _ = ws
+        .send(Message::Text(
+            json!({"t":"ping","c":2.0,"pad":"x".repeat(70 * 1024)})
+                .to_string()
+                .into(),
+        ))
+        .await;
+    let closed = timeout(Duration::from_secs(3), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return true,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(closed, Ok(true));
+}

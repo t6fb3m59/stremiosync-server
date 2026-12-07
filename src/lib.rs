@@ -41,6 +41,11 @@ pub const DEFAULT_ORIGINS: &[&str] = &[
 
 /// Real messages stay under ~9 KB.
 const MAX_MESSAGE: usize = 64 * 1024;
+/// Per connection; the library's 128 KiB defaults cost ~130 KB a viewer.
+const READ_BUFFER: usize = 4 * 1024;
+const WRITE_BUFFER: usize = 4 * 1024;
+/// A client this far behind on reading is dropped.
+const MAX_WRITE_BUFFER: usize = 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 /// Backstop for a silent connection; the hub closes silent members much sooner.
 const READ_IDLE: Duration = Duration::from_secs(10);
@@ -147,6 +152,9 @@ async fn ws(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketU
         return (StatusCode::FORBIDDEN, "origin not allowed\n").into_response();
     }
     upgrade
+        .read_buffer_size(READ_BUFFER)
+        .write_buffer_size(WRITE_BUFFER)
+        .max_write_buffer_size(MAX_WRITE_BUFFER)
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| connection(app, socket))
