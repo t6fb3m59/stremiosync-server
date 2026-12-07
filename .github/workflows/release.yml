@@ -93,8 +93,23 @@ jobs:
         run: |
           echo "$TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           helm push dist/*.tgz "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+      # An annotated tag's message becomes the release: first line the title, the rest the notes.
+      - name: Release notes from the tag
+        id: notes
+        run: |
+          tag="$GITHUB_REF_NAME"
+          git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+          if [ "$(git cat-file -t "refs/tags/$tag")" = tag ]; then
+            echo "title=$(git tag -l --format='%(contents:subject)' "$tag")" >> "$GITHUB_OUTPUT"
+            git tag -l --format='%(contents:body)' "$tag" > "$RUNNER_TEMP/notes.md"
+          else
+            echo "title=$tag" >> "$GITHUB_OUTPUT"
+            : > "$RUNNER_TEMP/notes.md"
+          fi
       - uses: softprops/action-gh-release@v3
         with:
+          name: ${{ steps.notes.outputs.title }}
+          body_path: ${{ runner.temp }}/notes.md
           files: dist/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
