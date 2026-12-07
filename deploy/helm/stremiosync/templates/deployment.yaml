@@ -62,9 +62,9 @@ spec:
             - name: STREMIOSYNC_ORIGINS
               value: {{ .Values.origins | quote }}
             {{- end }}
-            {{- if .Values.trustProxy }}
-            - name: STREMIOSYNC_TRUST_PROXY
-              value: "true"
+            {{- if .Values.trustedProxies }}
+            - name: STREMIOSYNC_TRUSTED_PROXIES
+              value: {{ .Values.trustedProxies | quote }}
             {{- end }}
             - name: STREMIOSYNC_MAX_ROOMS
               value: {{ .Values.limits.rooms | quote }}
@@ -72,6 +72,8 @@ spec:
               value: {{ .Values.limits.members | quote }}
             - name: STREMIOSYNC_MAX_MESSAGES
               value: {{ .Values.limits.messages | quote }}
+            - name: STREMIOSYNC_SERVER_GUESS_LIMIT
+              value: {{ .Values.limits.serverGuesses | quote }}
             {{- if eq (include "stremiosync.snapshot" .) "true" }}
             - name: STREMIOSYNC_STATE_FILE
               value: /data/rooms.snap

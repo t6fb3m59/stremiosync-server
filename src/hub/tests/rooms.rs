@@ -13,6 +13,19 @@ fn password_hub() -> Hub {
     Hub::new(Some(Verifier::new("secret", SALT, 1000)))
 }
 
+/// Wrong guesses a minute the whole server allows in these tests.
+const SERVER_GUESSES: u32 = 30;
+
+fn server_limited(password: Option<Verifier>) -> Hub {
+    Hub::with_limits(
+        password,
+        Limits {
+            server_guesses: SERVER_GUESSES,
+            ..Default::default()
+        },
+    )
+}
+
 /// A hello proving `password` on the connection with this `hi` nonce.
 fn proved(password: &str, server_nonce: &str, client_nonce: &str) -> Hello {
     let am = auth::auth_message(server_nonce, client_nonce);
@@ -86,10 +99,9 @@ fn wrong_replayed_or_malformed_proofs_are_refused() {
 
 #[test]
 fn asking_without_a_proof_is_not_a_guess() {
-    use crate::hub::PASSWORD_LIMIT;
-    let hub = password_hub();
+    let hub = server_limited(Some(Verifier::new("secret", SALT, 1000)));
     let (o, _r) = Outlet::new();
-    for _ in 0..(PASSWORD_LIMIT.total_burst as usize * 3) {
+    for _ in 0..(SERVER_GUESSES as usize * 3) {
         let e = hub
             .join(&hello(r#"{"t":"hello","v":1,"create":true}"#), o.clone(), 0)
             .unwrap_err();
@@ -122,13 +134,12 @@ fn wrong_passwords_hold_up_that_address_only() {
 
 #[test]
 fn many_addresses_guessing_passwords_hold_up_newcomers_but_not_members() {
-    use crate::hub::PASSWORD_LIMIT;
-    let hub = password_hub();
+    let hub = server_limited(Some(Verifier::new("secret", SALT, 1000)));
     let (o, _r) = Outlet::new();
     let mut member = proved("secret", "server-nonce-1", "client-nonce-ok");
     member.id = "member-secret-1".into();
     let s = hub.join(&from(member, 9), o.clone(), 0).unwrap();
-    for i in 0..PASSWORD_LIMIT.total_burst as usize {
+    for i in 0..SERVER_GUESSES as usize {
         let h = from(
             proved("guess", "server-nonce-1", &format!("client-nonce-{i:03}")),
             (i % 200) as u8,
@@ -244,8 +255,7 @@ fn guessing_room_codes_is_limited() {
 
 #[test]
 fn many_addresses_guessing_codes_hold_up_newcomers_but_not_members() {
-    use crate::hub::CODE_LIMIT;
-    let hub = Hub::new(None);
+    let hub = server_limited(None);
     let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"host-0001"}"#, 0);
     let (o, _r) = Outlet::new();
     let attempt = |tag: &str, id: &str, address: u8, now| {
@@ -258,7 +268,7 @@ fn many_addresses_guessing_codes_hold_up_newcomers_but_not_members() {
             now,
         )
     };
-    for i in 0..CODE_LIMIT.total_burst as usize {
+    for i in 0..SERVER_GUESSES as usize {
         assert_eq!(
             attempt(&format!("wrong-tag-{i}"), "guesser-1", (i % 200) as u8, 0).unwrap_err(),
             JoinError::NoRoom
@@ -269,6 +279,21 @@ fn many_addresses_guessing_codes_hold_up_newcomers_but_not_members() {
         JoinError::CodeBusy
     );
     attempt(&host.code, "host-0001", 251, 0).unwrap();
+}
+
+#[test]
+fn by_default_only_the_guessing_addresses_are_held_up() {
+    let hub = Hub::new(None);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"host-0001"}"#, 0);
+    let (o, _r) = Outlet::new();
+    let attempt = |tag: &str, address: u8| {
+        let h = hello(&format!(r#"{{"t":"hello","v":1,"room":"{tag}"}}"#));
+        hub.join(&from(h, address), o.clone(), 0)
+    };
+    for i in 0..1000 {
+        attempt(&format!("wrong-tag-{i}"), (i % 200) as u8).unwrap_err();
+    }
+    attempt(&host.code, 250).unwrap();
 }
 
 #[test]
@@ -404,6 +429,7 @@ fn limits_of_zero_mean_no_limit() {
             rooms: 0,
             members: 0,
             messages: 0,
+            server_guesses: 0,
         },
     );
     let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true}"#, 0);

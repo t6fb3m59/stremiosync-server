@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use stremiosync_server::{Config, Limits, VERSION, Verifier, bind, healthcheck, serve, shutdown_signal};
+use stremiosync_server::{
+    Config, DEFAULT_TRUSTED_PROXIES, Limits, VERSION, Verifier, bind, healthcheck, parse_trusted_proxies, serve,
+    shutdown_signal,
+};
 use tracing::{error, info};
 
 /// Watch-together rooms for the StremioSync plugin. Plain HTTP + WebSocket; put TLS in front.
@@ -44,10 +47,19 @@ struct Cli {
     #[arg(long, env = "STREMIOSYNC_MAX_MESSAGES", default_value_t = Limits::default().messages)]
     max_messages: u32,
 
-    /// Behind a reverse proxy: take clients' addresses from its X-Forwarded-For (only for limiting guesses)
-    #[arg(long, env = "STREMIOSYNC_TRUST_PROXY", action = clap::ArgAction::SetTrue,
-          value_parser = clap::builder::FalseyValueParser::new())]
-    trust_proxy: bool,
+    /// Wrong passwords and room codes a minute for the whole server, on top of each address's limit. 0 = no limit
+    #[arg(long, env = "STREMIOSYNC_SERVER_GUESS_LIMIT", default_value_t = Limits::default().server_guesses)]
+    server_guess_limit: u32,
+
+    /// Reverse proxies whose X-Forwarded-For is believed (for the guess limits): addresses and ranges,
+    /// comma-separated, or `none`. Empty = the default, this device only
+    #[arg(
+        long,
+        env = "STREMIOSYNC_TRUSTED_PROXIES",
+        default_value = "",
+        hide_default_value = true
+    )]
+    trusted_proxies: String,
 
     /// Save the rooms here on shutdown and load them on start, so viewers stay in their rooms across a restart
     #[arg(long, env = "STREMIOSYNC_STATE_FILE")]
@@ -88,6 +100,19 @@ async fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
+    let proxies = if cli.trusted_proxies.trim().is_empty() {
+        DEFAULT_TRUSTED_PROXIES
+    } else {
+        &cli.trusted_proxies
+    };
+    let trusted_proxies = match parse_trusted_proxies(proxies) {
+        Ok(p) => p,
+        Err(e) => {
+            error!("STREMIOSYNC_TRUSTED_PROXIES: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let password = (!cli.password.is_empty()).then(|| Verifier::generate(&cli.password));
 
     let listener = match bind(&cli.listen).await {
@@ -102,9 +127,17 @@ async fn main() -> ExitCode {
         .map(|a| a.to_string())
         .unwrap_or(cli.listen.clone());
     info!(
-        "StremioSync server {VERSION} on http://{addr} (password={}, trust_proxy={})",
-        password.is_some(),
-        cli.trust_proxy
+        "StremioSync server {VERSION} on http://{addr} (password={})",
+        password.is_some()
+    );
+    let shown: Vec<String> = trusted_proxies.iter().map(ToString::to_string).collect();
+    info!(
+        "trusted proxies: {}",
+        if shown.is_empty() {
+            "none".into()
+        } else {
+            shown.join(", ")
+        }
     );
 
     let config = Config {
@@ -113,9 +146,10 @@ async fn main() -> ExitCode {
             rooms: cli.max_rooms,
             members: cli.max_members,
             messages: cli.max_messages,
+            server_guesses: cli.server_guess_limit,
         },
         state_file: cli.state_file.filter(|p| !p.as_os_str().is_empty()),
-        trust_proxy: cli.trust_proxy,
+        trusted_proxies,
         extra_origins: cli
             .origins
             .split(',')

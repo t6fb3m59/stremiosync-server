@@ -60,15 +60,16 @@ ingress:
 # Extra browser origins allowed besides Stremio's own (comma-separated).
 origins: ""
 
-# Take viewers' addresses from the ingress or proxy's X-Forwarded-For, for the per-address guess limits.
-# Only when the server can't be reached without it.
-trustProxy: false
+# Proxies whose X-Forwarded-For is believed, for the per-address guess limits (comma-separated addresses
+# and ranges, or "none"). Empty = the server's default: the usual pod networks.
+trustedProxies: ""
 
 # 0 = no limit.
 limits:
   rooms: 10000      # rooms open at once
   members: 24       # people per room
   messages: 20      # messages a second per connection
+  serverGuesses: 0  # wrong passwords and room codes a minute for the whole server
 
 resources:
   requests:

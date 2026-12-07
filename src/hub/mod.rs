@@ -30,6 +30,8 @@ pub struct Limits {
     pub members: usize,
     /// Messages a second per connection, with bursts of three seconds' worth.
     pub messages: u32,
+    /// Wrong passwords, and wrong room codes, a minute for the whole server, on top of the per-address limits.
+    pub server_guesses: u32,
 }
 
 impl Default for Limits {
@@ -38,6 +40,7 @@ impl Default for Limits {
             rooms: 10_000,
             members: 24,
             messages: 20,
+            server_guesses: 0,
         }
     }
 }
@@ -168,48 +171,44 @@ pub struct Hub {
     code_guesses: Mutex<Limiter>,
 }
 
-/// Wrong passwords: 10 at once per address, then one every 3 s; 100 for the whole server, then 3 a second.
+/// Wrong passwords per address: 10 at once, then one every 3 s.
 pub const PASSWORD_LIMIT: Limit = Limit {
     burst: 10.0,
     refill_ms: 3000.0,
-    total_burst: 100.0,
-    total_refill_ms: 300.0,
 };
-/// Wrong room codes: 20 at once per address, then one a second; 200 for the whole server, then 10 a second.
+/// Wrong room codes per address: 20 at once, then one a second.
 pub const CODE_LIMIT: Limit = Limit {
     burst: 20.0,
     refill_ms: 1000.0,
-    total_burst: 200.0,
-    total_refill_ms: 100.0,
 };
 
 #[derive(Clone, Copy)]
 pub struct Limit {
     pub burst: f64,
     pub refill_ms: f64,
-    pub total_burst: f64,
-    pub total_refill_ms: f64,
 }
 
-/// Per hashed address (in memory, dropped once full again), plus a backstop for the whole server.
+/// Per hashed address (in memory, dropped once full again), plus an optional limit for the whole server.
 struct Limiter {
     limit: Limit,
-    total: Allowance,
+    total: Option<Allowance>,
     by_address: HashMap<[u8; 16], Allowance>,
 }
 
 impl Limiter {
-    fn new(limit: Limit) -> Mutex<Self> {
+    /// `per_minute`: the whole server's limit; 0 = none.
+    fn new(limit: Limit, per_minute: u32) -> Mutex<Self> {
+        let total = (per_minute > 0).then(|| Allowance::new(f64::from(per_minute), 60_000.0 / f64::from(per_minute)));
         Mutex::new(Self {
             limit,
-            total: Allowance::new(limit.total_burst, limit.total_refill_ms),
+            total,
             by_address: HashMap::new(),
         })
     }
 
     fn open(&mut self, address: Option<[u8; 16]>, now: i64) -> bool {
-        let Limit { burst, refill_ms, .. } = self.limit;
-        let total = self.total.open(now);
+        let Limit { burst, refill_ms } = self.limit;
+        let total = self.total.as_mut().is_none_or(|t| t.open(now));
         let mine = address.is_none_or(|a| {
             self.by_address
                 .entry(a)
@@ -220,7 +219,9 @@ impl Limiter {
     }
 
     fn spend(&mut self, address: Option<[u8; 16]>) {
-        self.total.spend();
+        if let Some(t) = self.total.as_mut() {
+            t.spend();
+        }
         if let Some(a) = address.and_then(|a| self.by_address.get_mut(&a)) {
             a.spend();
         }
@@ -365,8 +366,8 @@ impl Hub {
             limits,
             password,
             state: Mutex::new(State::default()),
-            password_guesses: Limiter::new(PASSWORD_LIMIT),
-            code_guesses: Limiter::new(CODE_LIMIT),
+            password_guesses: Limiter::new(PASSWORD_LIMIT, limits.server_guesses),
+            code_guesses: Limiter::new(CODE_LIMIT, limits.server_guesses),
         }
     }
 

@@ -7,7 +7,7 @@ pub mod clock;
 pub mod hub;
 
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::ListenerExt;
 use futures_util::{SinkExt, StreamExt};
+use ipnet::IpNet;
 use tokio::net::TcpListener;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
@@ -67,15 +68,36 @@ pub struct Config {
     pub state_file: Option<PathBuf>,
     /// Extra allowed browser origins, on top of [`DEFAULT_ORIGINS`]. `*` allows any.
     pub extra_origins: Vec<String>,
-    /// Take the client's address from the proxy's `X-Forwarded-For` (only for the guess limits).
-    pub trust_proxy: bool,
+    /// Connections from these may say who the client is (`X-Forwarded-For`), for the guess limits.
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+/// This device only: itself, its Docker networks, and the usual Kubernetes pod networks (k3s and RKE2, Flannel,
+/// Talos and k0s, MicroK8s, OpenShift, Weave).
+pub const DEFAULT_TRUSTED_PROXIES: &str =
+    "127.0.0.0/8, ::1, 172.16.0.0/12, 10.42.0.0/16, 10.244.0.0/16, 10.1.0.0/16, 10.128.0.0/14, 10.32.0.0/12";
+
+/// Addresses and ranges, comma-separated; `none` for none.
+pub fn parse_trusted_proxies(s: &str) -> Result<Vec<IpNet>, String> {
+    if s.trim().eq_ignore_ascii_case("none") {
+        return Ok(vec![]);
+    }
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            p.parse::<IpNet>()
+                .or_else(|_| p.parse::<IpAddr>().map(IpNet::from))
+                .map_err(|_| format!("{p:?} isn't an address or a range like 10.0.0.0/8"))
+        })
+        .collect()
 }
 
 struct App {
     hub: Hub,
     origins: Vec<String>,
     pending: AtomicUsize,
-    trust_proxy: bool,
+    trusted_proxies: Vec<IpNet>,
     /// Random per start: clients' addresses are kept only as hashes with it, in memory.
     address_key: [u8; 32],
 }
@@ -89,23 +111,29 @@ impl Drop for Pending<'_> {
 }
 
 impl App {
-    /// The proxy appends the address it saw, so the last entry is the one a client can't fake.
+    fn trusted(&self, ip: &IpAddr) -> bool {
+        self.trusted_proxies.iter().any(|n| n.contains(ip))
+    }
+
+    /// Only a trusted proxy may say who the client is. Proxies append what they saw, so the header is read from the
+    /// right, past any trusted proxies, to the first address that isn't one.
     fn client_hash(&self, peer: SocketAddr, headers: &HeaderMap) -> [u8; 16] {
-        let forwarded = self
-            .trust_proxy
-            .then(|| {
-                headers
-                    .get("x-forwarded-for")?
-                    .to_str()
-                    .ok()?
-                    .rsplit(',')
-                    .next()
-                    .map(str::trim)
-            })
-            .flatten()
-            .filter(|a| !a.is_empty());
-        let address = forwarded.map_or_else(|| peer.ip().to_string(), String::from);
-        let h = auth::hmac(&self.address_key, address.as_bytes());
+        let mut client = peer.ip().to_canonical();
+        let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        if let Some(list) = forwarded.filter(|_| self.trusted(&client)) {
+            for entry in list.rsplit(',') {
+                match entry.trim().parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+                    Ok(ip) => {
+                        client = ip;
+                        if !self.trusted(&ip) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        let h = auth::hmac(&self.address_key, client.to_string().as_bytes());
         std::array::from_fn(|i| h[i])
     }
 
@@ -129,7 +157,7 @@ pub async fn serve(
         hub: Hub::with_limits(config.password, config.limits),
         origins,
         pending: AtomicUsize::new(0),
-        trust_proxy: config.trust_proxy,
+        trusted_proxies: config.trusted_proxies,
         address_key: {
             let mut k = [0u8; 32];
             rand::fill(&mut k);
@@ -490,44 +518,77 @@ mod tests {
     }
 
     #[test]
+    fn trusted_proxy_lists() {
+        let default = parse_trusted_proxies(DEFAULT_TRUSTED_PROXIES).unwrap();
+        assert_eq!(default.len(), 8);
+        assert_eq!(parse_trusted_proxies(" none ").unwrap(), vec![]);
+        assert_eq!(
+            parse_trusted_proxies("192.168.1.5, fd00::/8").unwrap(),
+            ["192.168.1.5/32".parse::<IpNet>().unwrap(), "fd00::/8".parse().unwrap()]
+        );
+        assert!(parse_trusted_proxies("10.0.0.0/33").is_err());
+        assert!(parse_trusted_proxies("proxy.lan").is_err());
+    }
+
+    #[test]
     fn client_addresses_for_the_limits() {
-        let app = |trust_proxy| App {
+        let app = |proxies: &str| App {
             hub: Hub::new(None),
             origins: vec![],
             pending: AtomicUsize::new(0),
-            trust_proxy,
+            trusted_proxies: parse_trusted_proxies(proxies).unwrap(),
             address_key: [7; 32],
         };
-        let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
-        let mut forwarded = HeaderMap::new();
+        let default = app(DEFAULT_TRUSTED_PROXIES);
+        let headers = |xff: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", xff.parse().unwrap());
+            h
+        };
+        let hash = |a: &App, peer: &str, xff: Option<&str>| {
+            a.client_hash(peer.parse().unwrap(), &xff.map(headers).unwrap_or_default())
+        };
+        let direct = |ip: &str| hash(&default, &format!("{ip}:1"), None);
+
         // a client can write anything first; the proxy appends what it saw
-        forwarded.insert("x-forwarded-for", "1.2.3.4, 203.0.113.9".parse().unwrap());
-        let from = |a: &str, h: &HeaderMap, trust| app(trust).client_hash(a.parse().unwrap(), h);
+        let xff = Some("1.2.3.4, 203.0.113.9");
+        assert_eq!(hash(&default, "127.0.0.1:5000", xff), direct("203.0.113.9"));
         assert_eq!(
-            app(false).client_hash(peer, &forwarded),
-            from("10.0.0.1:1", &HeaderMap::new(), false),
-            "ignored unless trusted"
+            hash(&default, "10.42.0.7:5000", xff),
+            direct("203.0.113.9"),
+            "a k3s ingress"
+        );
+        assert_eq!(hash(&default, "[::1]:5000", xff), direct("203.0.113.9"));
+        assert_eq!(hash(&default, "[::ffff:127.0.0.1]:5000", xff), direct("203.0.113.9"));
+        // anyone else's header is ignored
+        assert_eq!(hash(&default, "198.51.100.1:5000", xff), direct("198.51.100.1"));
+        assert_eq!(
+            hash(&default, "10.0.0.1:5000", xff),
+            direct("10.0.0.1"),
+            "the LAN isn't trusted"
+        );
+        assert_eq!(hash(&app("none"), "127.0.0.1:5000", xff), direct("127.0.0.1"));
+        // past a chain of trusted proxies to the first address that isn't one
+        let chained = Some("6.6.6.6, 203.0.113.9, 172.17.0.2");
+        assert_eq!(hash(&default, "127.0.0.1:5000", chained), direct("203.0.113.9"));
+        // all trusted: the leftmost; garbage stops at the last good one
+        assert_eq!(
+            hash(&default, "127.0.0.1:5000", Some("172.17.0.2")),
+            direct("172.17.0.2")
         );
         assert_eq!(
-            app(true).client_hash(peer, &forwarded),
-            from("203.0.113.9:1", &HeaderMap::new(), false)
-        );
-        assert_ne!(
-            app(true).client_hash(peer, &forwarded),
-            from("1.2.3.4:1", &HeaderMap::new(), false)
+            hash(&default, "127.0.0.1:5000", Some("junk, 172.17.0.2")),
+            direct("172.17.0.2")
         );
         assert_eq!(
-            app(true).client_hash(peer, &HeaderMap::new()),
-            app(false).client_hash(peer, &HeaderMap::new()),
+            hash(&default, "127.0.0.1:5000", None),
+            direct("127.0.0.1"),
             "no header: the peer"
         );
         // hashed with a key of this run only
-        let mut other = app(false);
+        let mut other = app(DEFAULT_TRUSTED_PROXIES);
         other.address_key = [8; 32];
-        assert_ne!(
-            other.client_hash(peer, &HeaderMap::new()),
-            app(false).client_hash(peer, &HeaderMap::new())
-        );
+        assert_ne!(hash(&other, "198.51.100.1:1", None), direct("198.51.100.1"));
     }
 
     #[test]
@@ -536,7 +597,7 @@ mod tests {
             hub: Hub::new(None),
             origins: vec!["https://web.stremio.com".into()],
             pending: AtomicUsize::new(0),
-            trust_proxy: false,
+            trusted_proxies: vec![],
             address_key: [0; 32],
         };
         assert!(app.origin_ok(None));

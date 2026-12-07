@@ -19,17 +19,17 @@ const PASSWORD: &str = "pw";
 const ITER: u32 = 1000;
 
 async fn start(password: &str) -> String {
-    start_with(password, false).await
+    start_with(password, stremiosync_server::DEFAULT_TRUSTED_PROXIES).await
 }
 
-async fn start_with(password: &str, trust_proxy: bool) -> String {
+async fn start_with(password: &str, trusted_proxies: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let config = Config {
         password: (!password.is_empty()).then(|| Verifier::new(password, b"protocol-salt-01", ITER)),
         limits: Default::default(),
         state_file: None,
-        trust_proxy,
+        trusted_proxies: stremiosync_server::parse_trusted_proxies(trusted_proxies).unwrap(),
         extra_origins: vec![],
     };
     tokio::spawn(serve(listener, config, std::future::pending()));
@@ -298,7 +298,7 @@ async fn a_sniffed_join_gets_nobody_in() {
 
 #[tokio::test]
 async fn behind_a_proxy_each_viewer_has_their_own_guess_limit() {
-    let addr = start_with("", true).await;
+    let addr = start("").await;
     let (_host, w) = hello(&addr, json!({"t":"hello","v":1,"id":"host-0001","create":true})).await;
     let tag = w["room"].as_str().unwrap().to_string();
     let code = code_of(&tag).unwrap();
