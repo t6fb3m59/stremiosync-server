@@ -44,6 +44,11 @@ struct Cli {
     #[arg(long, env = "STREMIOSYNC_MAX_MESSAGES", default_value_t = Limits::default().messages)]
     max_messages: u32,
 
+    /// Behind a reverse proxy: take clients' addresses from its X-Forwarded-For (only for limiting guesses)
+    #[arg(long, env = "STREMIOSYNC_TRUST_PROXY", action = clap::ArgAction::SetTrue,
+          value_parser = clap::builder::FalseyValueParser::new())]
+    trust_proxy: bool,
+
     /// Save the rooms here on shutdown and load them on start, so viewers stay in their rooms across a restart
     #[arg(long, env = "STREMIOSYNC_STATE_FILE")]
     state_file: Option<PathBuf>,
@@ -97,8 +102,9 @@ async fn main() -> ExitCode {
         .map(|a| a.to_string())
         .unwrap_or(cli.listen.clone());
     info!(
-        "StremioSync server {VERSION} on http://{addr} (password={})",
-        password.is_some()
+        "StremioSync server {VERSION} on http://{addr} (password={}, trust_proxy={})",
+        password.is_some(),
+        cli.trust_proxy
     );
 
     let config = Config {
@@ -109,6 +115,7 @@ async fn main() -> ExitCode {
             messages: cli.max_messages,
         },
         state_file: cli.state_file.filter(|p| !p.as_os_str().is_empty()),
+        trust_proxy: cli.trust_proxy,
         extra_origins: cli
             .origins
             .split(',')

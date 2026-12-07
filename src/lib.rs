@@ -7,14 +7,15 @@ pub mod clock;
 pub mod hub;
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -66,12 +67,17 @@ pub struct Config {
     pub state_file: Option<PathBuf>,
     /// Extra allowed browser origins, on top of [`DEFAULT_ORIGINS`]. `*` allows any.
     pub extra_origins: Vec<String>,
+    /// Take the client's address from the proxy's `X-Forwarded-For` (only for the guess limits).
+    pub trust_proxy: bool,
 }
 
 struct App {
     hub: Hub,
     origins: Vec<String>,
     pending: AtomicUsize,
+    trust_proxy: bool,
+    /// Random per start: clients' addresses are kept only as hashes with it, in memory.
+    address_key: [u8; 32],
 }
 
 /// Counts a connection as waiting for its hello until dropped.
@@ -83,6 +89,26 @@ impl Drop for Pending<'_> {
 }
 
 impl App {
+    /// The proxy appends the address it saw, so the last entry is the one a client can't fake.
+    fn client_hash(&self, peer: SocketAddr, headers: &HeaderMap) -> [u8; 16] {
+        let forwarded = self
+            .trust_proxy
+            .then(|| {
+                headers
+                    .get("x-forwarded-for")?
+                    .to_str()
+                    .ok()?
+                    .rsplit(',')
+                    .next()
+                    .map(str::trim)
+            })
+            .flatten()
+            .filter(|a| !a.is_empty());
+        let address = forwarded.map_or_else(|| peer.ip().to_string(), String::from);
+        let h = auth::hmac(&self.address_key, address.as_bytes());
+        std::array::from_fn(|i| h[i])
+    }
+
     fn origin_ok(&self, origin: Option<&str>) -> bool {
         match origin {
             None | Some("") => true, // non-browser clients
@@ -103,6 +129,12 @@ pub async fn serve(
         hub: Hub::with_limits(config.password, config.limits),
         origins,
         pending: AtomicUsize::new(0),
+        trust_proxy: config.trust_proxy,
+        address_key: {
+            let mut k = [0u8; 32];
+            rand::fill(&mut k);
+            k
+        },
     });
     if let Some(path) = &config.state_file {
         load_rooms(&app.hub, path);
@@ -140,7 +172,7 @@ pub async fn serve(
     let listener = listener.tap_io(|tcp| {
         let _ = tcp.set_nodelay(true);
     });
-    let res = axum::serve(listener, router.into_make_service())
+    let res = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown)
         .await;
     ticker.abort();
@@ -229,7 +261,12 @@ async fn health(State(app): State<Arc<App>>) -> Response {
         .into_response()
 }
 
-async fn ws(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn ws(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if !app.origin_ok(origin) {
         warn!("rejected origin {origin:?}");
@@ -241,11 +278,14 @@ async fn ws(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketU
         .max_write_buffer_size(MAX_WRITE_BUFFER)
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| connection(app, socket))
+        .on_upgrade(move |socket| {
+            let client = app.client_hash(peer, &headers);
+            connection(app, socket, client)
+        })
 }
 
 /// Runs one client connection until it closes.
-async fn connection(app: Arc<App>, socket: WebSocket) {
+async fn connection(app: Arc<App>, socket: WebSocket, client: [u8; 16]) {
     let (mut sink, mut stream) = socket.split();
 
     let waiting = Pending(&app.pending);
@@ -273,10 +313,11 @@ async fn connection(app: Arc<App>, socket: WebSocket) {
     })
     .await
     {
-        Ok(Some(ClientMsg::Hello(h))) => h,
+        Ok(Some(ClientMsg::Hello(h))) => *h,
         _ => return,
     };
     hello.server_nonce = nonce;
+    hello.client = Some(client);
     drop(waiting);
 
     let (outlet, mut outbox) = Outlet::new();
@@ -284,7 +325,7 @@ async fn connection(app: Arc<App>, socket: WebSocket) {
     let session = match app.hub.join(&hello, outlet, now_ms()) {
         Ok(s) => s,
         Err(e) => {
-            let msg = e.message(&hub::norm_code(&hello.room));
+            let msg = e.message();
             let _ = timeout(WRITE_TIMEOUT, async {
                 let _ = sink.send(Message::Text(msg)).await;
                 let _ = sink.close().await;
@@ -449,11 +490,54 @@ mod tests {
     }
 
     #[test]
+    fn client_addresses_for_the_limits() {
+        let app = |trust_proxy| App {
+            hub: Hub::new(None),
+            origins: vec![],
+            pending: AtomicUsize::new(0),
+            trust_proxy,
+            address_key: [7; 32],
+        };
+        let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+        let mut forwarded = HeaderMap::new();
+        // a client can write anything first; the proxy appends what it saw
+        forwarded.insert("x-forwarded-for", "1.2.3.4, 203.0.113.9".parse().unwrap());
+        let from = |a: &str, h: &HeaderMap, trust| app(trust).client_hash(a.parse().unwrap(), h);
+        assert_eq!(
+            app(false).client_hash(peer, &forwarded),
+            from("10.0.0.1:1", &HeaderMap::new(), false),
+            "ignored unless trusted"
+        );
+        assert_eq!(
+            app(true).client_hash(peer, &forwarded),
+            from("203.0.113.9:1", &HeaderMap::new(), false)
+        );
+        assert_ne!(
+            app(true).client_hash(peer, &forwarded),
+            from("1.2.3.4:1", &HeaderMap::new(), false)
+        );
+        assert_eq!(
+            app(true).client_hash(peer, &HeaderMap::new()),
+            app(false).client_hash(peer, &HeaderMap::new()),
+            "no header: the peer"
+        );
+        // hashed with a key of this run only
+        let mut other = app(false);
+        other.address_key = [8; 32];
+        assert_ne!(
+            other.client_hash(peer, &HeaderMap::new()),
+            app(false).client_hash(peer, &HeaderMap::new())
+        );
+    }
+
+    #[test]
     fn origins() {
         let app = App {
             hub: Hub::new(None),
             origins: vec!["https://web.stremio.com".into()],
             pending: AtomicUsize::new(0),
+            trust_proxy: false,
+            address_key: [0; 32],
         };
         assert!(app.origin_ok(None));
         assert!(app.origin_ok(Some("https://WEB.stremio.com")));

@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::ws::Utf8Bytes;
-use rand::seq::IndexedRandom;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
@@ -54,10 +53,6 @@ pub const RESTORE_GRACE_MS: i64 = 60_000;
 pub const SNAPSHOT_MAX_AGE_MS: i64 = 5 * 60_000;
 /// Queued messages per member before it counts as a slow consumer.
 pub const OUTBOX: usize = 256;
-
-/// No look-alikes (0/O, 1/I/L).
-const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const CODE_LEN: usize = 6;
 
 const MAX_NAME_CHARS: usize = 24;
 const MAX_KEY_BYTES: usize = 512;
@@ -119,21 +114,33 @@ pub enum JoinError {
     Version,
     /// Too many wrong passwords lately: checks pause for everyone.
     Busy,
+    /// Too many wrong room codes lately: joining by code pauses for newcomers.
+    CodeBusy,
+    /// A new room's code is already in use (the client makes codes; it should make another).
+    Taken,
 }
 
 impl JoinError {
-    pub fn message(self, code: &str) -> Utf8Bytes {
+    pub fn message(self) -> Utf8Bytes {
         let (c, msg) = match self {
             JoinError::Password => (
                 "password",
                 "This server needs its password: wrong or not given".to_string(),
             ),
-            JoinError::NoRoom => ("noroom", format!("No room with code {code} on this server")),
+            JoinError::NoRoom => ("noroom", "No such room on this server: check the code".to_string()),
+            JoinError::Taken => (
+                "taken",
+                "That room code is already in use: create the room again".to_string(),
+            ),
             JoinError::ServerFull => ("full", "This server has too many rooms open".to_string()),
             JoinError::RoomFull => ("full", "This room is full".to_string()),
             JoinError::Busy => (
                 "busy",
                 "Too many wrong passwords were tried on this server: try again in a minute".to_string(),
+            ),
+            JoinError::CodeBusy => (
+                "busy",
+                "Too many wrong room codes were tried on this server: try again in a moment".to_string(),
             ),
             JoinError::Version => (
                 "version",
@@ -157,13 +164,105 @@ pub struct Hub {
     limits: Limits,
     password: Option<Verifier>,
     state: Mutex<State>,
-    /// Wrong passwords allowed now. Server-wide, since client addresses are never read.
-    guesses: Mutex<(f64, i64)>,
+    password_guesses: Mutex<Limiter>,
+    code_guesses: Mutex<Limiter>,
 }
 
-/// 20 wrong passwords at once, then one every 3 s.
-pub const GUESS_BURST: f64 = 20.0;
-pub const GUESS_REFILL_MS: f64 = 3000.0;
+/// Wrong passwords: 10 at once per address, then one every 3 s; 100 for the whole server, then 3 a second.
+pub const PASSWORD_LIMIT: Limit = Limit {
+    burst: 10.0,
+    refill_ms: 3000.0,
+    total_burst: 100.0,
+    total_refill_ms: 300.0,
+};
+/// Wrong room codes: 20 at once per address, then one a second; 200 for the whole server, then 10 a second.
+pub const CODE_LIMIT: Limit = Limit {
+    burst: 20.0,
+    refill_ms: 1000.0,
+    total_burst: 200.0,
+    total_refill_ms: 100.0,
+};
+
+#[derive(Clone, Copy)]
+pub struct Limit {
+    pub burst: f64,
+    pub refill_ms: f64,
+    pub total_burst: f64,
+    pub total_refill_ms: f64,
+}
+
+/// Per hashed address (in memory, dropped once full again), plus a backstop for the whole server.
+struct Limiter {
+    limit: Limit,
+    total: Allowance,
+    by_address: HashMap<[u8; 16], Allowance>,
+}
+
+impl Limiter {
+    fn new(limit: Limit) -> Mutex<Self> {
+        Mutex::new(Self {
+            limit,
+            total: Allowance::new(limit.total_burst, limit.total_refill_ms),
+            by_address: HashMap::new(),
+        })
+    }
+
+    fn open(&mut self, address: Option<[u8; 16]>, now: i64) -> bool {
+        let Limit { burst, refill_ms, .. } = self.limit;
+        let total = self.total.open(now);
+        let mine = address.is_none_or(|a| {
+            self.by_address
+                .entry(a)
+                .or_insert_with(|| Allowance::new(burst, refill_ms))
+                .open(now)
+        });
+        total && mine
+    }
+
+    fn spend(&mut self, address: Option<[u8; 16]>) {
+        self.total.spend();
+        if let Some(a) = address.and_then(|a| self.by_address.get_mut(&a)) {
+            a.spend();
+        }
+    }
+
+    fn sweep(&mut self, now: i64) {
+        self.by_address.retain(|_, a| {
+            a.open(now);
+            a.left < a.burst
+        });
+    }
+}
+
+/// Wrong guesses allowed now, refilling over time.
+struct Allowance {
+    left: f64,
+    at: i64,
+    burst: f64,
+    refill_ms: f64,
+}
+
+impl Allowance {
+    fn new(burst: f64, refill_ms: f64) -> Self {
+        Self {
+            left: burst,
+            at: 0,
+            burst,
+            refill_ms,
+        }
+    }
+
+    /// False when used up: then even a right guess is refused, or guessing would go on.
+    fn open(&mut self, now: i64) -> bool {
+        self.left = (self.left + (now - self.at).max(0) as f64 / self.refill_ms).min(self.burst);
+        self.at = now;
+        self.left >= 1.0
+    }
+
+    fn spend(&mut self) {
+        self.left -= 1.0;
+    }
+}
 
 /// Public member id: a hash of the client's secret id.
 pub fn public_id(secret: &str) -> String {
@@ -177,18 +276,18 @@ fn random_secret() -> String {
     hex::encode(b)
 }
 
-pub fn new_code() -> String {
-    let mut rng = rand::rng();
-    (0..CODE_LEN)
-        .map(|_| *CODE_ALPHABET.choose(&mut rng).expect("non-empty alphabet") as char)
-        .collect()
+/// A proof's bytes and the client's nonce, if well-formed for this connection.
+fn proof<'a>(a: Option<&'a msg::HelloAuth>, server_nonce: &str) -> Option<(Vec<u8>, &'a str)> {
+    let a = a?;
+    if server_nonce.is_empty() || !(8..=64).contains(&a.nonce.len()) {
+        return None;
+    }
+    Some((auth::decode(&a.proof)?, a.nonce.as_str()))
 }
 
-pub fn norm_code(s: &str) -> String {
-    s.chars()
-        .filter(|c| *c != '-' && !c.is_whitespace())
-        .collect::<String>()
-        .to_uppercase()
+/// Enough of a room's tag to tell rooms apart in the logs.
+pub(crate) fn short(tag: &str) -> &str {
+    &tag[..tag.len().min(8)]
 }
 
 /// Drops control characters (never in a real title or key) and truncates to `max` bytes on a char boundary.
@@ -266,7 +365,8 @@ impl Hub {
             limits,
             password,
             state: Mutex::new(State::default()),
-            guesses: Mutex::new((GUESS_BURST, 0)),
+            password_guesses: Limiter::new(PASSWORD_LIMIT),
+            code_guesses: Limiter::new(CODE_LIMIT),
         }
     }
 
@@ -335,9 +435,12 @@ impl Hub {
         let auth = self.password.as_ref().map(|v| HiAuth {
             salt: auth::encode(&v.salt),
             iter: v.iterations,
-            nonce,
         });
-        encode(&ServerMsg::Hi { v: PROTO_VERSION, auth })
+        encode(&ServerMsg::Hi {
+            v: PROTO_VERSION,
+            nonce,
+            auth,
+        })
     }
 
     pub fn room_count(&self) -> usize {
@@ -348,28 +451,6 @@ impl Hub {
     pub fn join(&self, hello: &Hello, out: Outlet, now: i64) -> Result<Session, JoinError> {
         if hello.v != f64::from(PROTO_VERSION) {
             return Err(JoinError::Version);
-        }
-        let mut server_sig = None;
-        if let Some(v) = &self.password {
-            // no proof: the client is asking whether a password is needed, which isn't a guess
-            let Some(a) = hello.auth.as_ref().filter(|a| !a.proof.is_empty()) else {
-                return Err(JoinError::Password);
-            };
-            let mut g = self.guesses.lock().unwrap_or_else(|e| e.into_inner());
-            g.0 = (g.0 + (now - g.1).max(0) as f64 / GUESS_REFILL_MS).min(GUESS_BURST);
-            g.1 = now;
-            if g.0 < 1.0 {
-                return Err(JoinError::Busy); // the right password too, or guessing would go on
-            }
-            let am = auth::auth_message(&hello.server_nonce, &a.nonce);
-            let ok = (8..=64).contains(&a.nonce.len()) && !hello.server_nonce.is_empty();
-            match auth::decode(&a.proof).filter(|_| ok).and_then(|p| v.check(&am, &p)) {
-                Some(sig) => server_sig = Some(auth::encode(&sig)),
-                None => {
-                    g.0 -= 1.0;
-                    return Err(JoinError::Password);
-                }
-            }
         }
         let secret = if (8..=64).contains(&hello.id.len()) {
             hello.id.clone()
@@ -382,10 +463,44 @@ impl Hub {
 
         let mut st = self.lock();
         let st = &mut *st;
+        let tag = hello.room.trim();
+        // someone coming back to their own slot isn't guessing (their id is a secret), so isn't held up by the limits
+        let returning = !hello.create && st.rooms.get(tag).is_some_and(|r| r.members.contains_key(&id));
+
+        let mut server_sig = None;
+        if let Some(v) = &self.password {
+            // no proof: the client is asking whether a password is needed, which isn't a guess
+            if hello.auth.as_ref().is_none_or(|a| a.proof.is_empty()) {
+                return Err(JoinError::Password);
+            }
+            let mut g = self.password_guesses.lock().unwrap_or_else(|e| e.into_inner());
+            if !returning && !g.open(hello.client, now) {
+                return Err(JoinError::Busy);
+            }
+            let sig = proof(hello.auth.as_ref(), &hello.server_nonce)
+                .and_then(|(p, cn)| v.check(&auth::auth_message(&hello.server_nonce, cn), &p));
+            let Some(sig) = sig else {
+                if !returning {
+                    g.spend(hello.client);
+                }
+                return Err(JoinError::Password);
+            };
+            server_sig = Some(auth::encode(&sig));
+        }
         st.next_conn += 1;
         let conn = st.next_conn;
 
-        let code = if hello.create && hello.room.is_empty() {
+        let (code, room_sig) = if hello.create {
+            // made by the client from a code it keeps; an older client sends none
+            let keys = hello.room_keys.as_ref().ok_or(JoinError::Version)?;
+            let key = |s: &str| auth::decode(s).and_then(|b| auth::Key::try_from(b.as_slice()).ok());
+            let (Some(t), Some(stored), Some(server)) = (key(&keys.tag), key(&keys.stored), key(&keys.server)) else {
+                return Err(JoinError::Version);
+            };
+            let code = auth::encode(&t);
+            if st.rooms.contains_key(&code) {
+                return Err(JoinError::Taken);
+            }
             if self.limits.rooms > 0 && st.rooms.len() >= self.limits.rooms {
                 // full: close the longest-empty room
                 let oldest = st
@@ -396,40 +511,53 @@ impl Hub {
                 match oldest {
                     Some((_, c)) => {
                         st.rooms.remove(&c);
-                        info!("room {c} closed (empty, server full)");
+                        info!("room {} closed (empty, server full)", short(&c));
                     }
                     None => return Err(JoinError::ServerFull),
                 }
             }
-            let mut code = new_code();
-            while st.rooms.contains_key(&code) {
-                code = new_code();
-            }
-            let mode = if hello.mode == "host" { Mode::Host } else { Mode::Shared };
-            let rule = PauseWhen::parse(&hello.pause_when).unwrap_or(PauseWhen::Anyone);
-            let wait = hello.wait.unwrap_or(false);
-            st.rooms.insert(
-                code.clone(),
-                Room::new(
-                    code.clone(),
-                    id.clone(),
-                    mode,
-                    rule,
-                    wait,
-                    clean_diff(hello.max_diff),
-                    now,
-                ),
-            );
-            info!("room {code} opened");
-            code
+            let mut room = Room::new(code.clone(), (stored, server), id.clone(), now);
+            room.mode = if hello.mode == "host" { Mode::Host } else { Mode::Shared };
+            room.pause_when = PauseWhen::parse(&hello.pause_when).unwrap_or(PauseWhen::Anyone);
+            room.wait = hello.wait.unwrap_or(false);
+            room.max_diff = clean_diff(hello.max_diff);
+            st.rooms.insert(code.clone(), room);
+            info!("room {} opened", short(&code));
+            (code, None)
         } else {
-            let code = norm_code(&hello.room);
-            let room = st.rooms.get(&code).ok_or(JoinError::NoRoom)?;
+            // an empty tag is the plugin's settings check, not a guess
+            if tag.is_empty() {
+                return Err(JoinError::NoRoom);
+            }
+            let mut g = self.code_guesses.lock().unwrap_or_else(|e| e.into_inner());
+            if !returning && !g.open(hello.client, now) {
+                return Err(JoinError::CodeBusy);
+            }
+            // no such room, or the wrong code: the same answer, so neither gives anything away
+            let sig = st
+                .rooms
+                .get(tag)
+                .zip(proof(hello.room_auth.as_ref(), &hello.server_nonce))
+                .and_then(|(r, (p, cn))| {
+                    auth::verify(
+                        &r.stored_key,
+                        &r.server_key,
+                        &auth::room_message(&hello.server_nonce, cn),
+                        &p,
+                    )
+                });
+            let Some(sig) = sig else {
+                if !returning {
+                    g.spend(hello.client);
+                }
+                return Err(JoinError::NoRoom);
+            };
+            let room = &st.rooms[tag];
             let full = self.limits.members > 0 && room.members.len() >= self.limits.members;
             if full && !room.members.contains_key(&id) {
                 return Err(JoinError::RoomFull);
             }
-            code
+            (tag.to_string(), Some(auth::encode(&sig)))
         };
 
         let room = st.rooms.get_mut(&code).expect("room exists");
@@ -481,7 +609,11 @@ impl Hub {
             room.host_gone_since = None;
         }
         room.fix_host(now, HOST_GRACE_MS);
-        info!("room {code}: a member joined ({} in the room)", room.members.len());
+        info!(
+            "room {}: a member joined ({} in the room)",
+            short(&code),
+            room.members.len()
+        );
 
         out.send(&encode(&ServerMsg::Welcome {
             you: &id,
@@ -489,6 +621,7 @@ impl Hub {
             v: PROTO_VERSION,
             srv: now,
             server_sig,
+            room_sig,
         }));
         room.dirty = true;
         room.flush_view();
@@ -712,8 +845,11 @@ impl Hub {
         room.remove_member(&s.id, now);
     }
 
-    /// Housekeeping, twice a second: offline members, the crown, room views, empty rooms.
+    /// Housekeeping, twice a second: offline members, the crown, room views, empty rooms, idle guess limits.
     pub fn tick(&self, now: i64) {
+        for l in [&self.password_guesses, &self.code_guesses] {
+            l.lock().unwrap_or_else(|e| e.into_inner()).sweep(now);
+        }
         let mut st = self.lock();
         st.rooms.retain(|code, room| {
             let mut silent = vec![];
@@ -750,9 +886,9 @@ impl Hub {
             let gone = room.members.is_empty() && room.restored;
             let expired = room.members.is_empty() && room.empty_since.is_some_and(|t| now - t > EMPTY_ROOM_MS);
             if gone {
-                info!("room {code} closed (nobody came back after the restart)");
+                info!("room {} closed (nobody came back after the restart)", short(code));
             } else if expired {
-                info!("room {code} closed (empty)");
+                info!("room {} closed (empty)", short(code));
             }
             let expired = gone || expired;
             !expired

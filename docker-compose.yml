@@ -14,6 +14,7 @@ services:
     environment:
       STREMIOSYNC_PASSWORD: ""    # recommended: keeps strangers off your server
       # STREMIOSYNC_ORIGINS: ""   # extra allowed browser origins, comma-separated
+      # STREMIOSYNC_TRUST_PROXY: "true"  # behind your reverse proxy, with the port kept to this machine
       # STREMIOSYNC_MAX_ROOMS: "10000"   # 0 = no limit
       # STREMIOSYNC_MAX_MEMBERS: "24"    # people per room; 0 = no limit
       # STREMIOSYNC_MAX_MESSAGES: "20"   # a second per connection; 0 = no limit

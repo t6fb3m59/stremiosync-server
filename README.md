@@ -11,11 +11,11 @@ The plugin works without a server: by default its rooms run through public Nostr
 
 ## Features
 
-- **Rooms by code:** 6-character room codes, an optional server password, shared or host-only playback control, and a host crown that survives a brief disconnect.
+- **Rooms by code:** 16-character room codes that are the room's secret (as in Nostr rooms), an optional server password, shared or host-only playback control, and a host crown that survives a brief disconnect.
 - **One authoritative play state per room**, with NTP-style clock checks and scheduled starts, so every player starts at the same moment.
 - **Room rules** set by the host: pause when someone drops out, wait for everyone to load, and a maximum time difference.
 - **Nothing stored by default:** rooms live in memory and close 10 minutes after they're empty. Optionally, they're saved on shutdown and loaded on start, so viewers stay in their rooms through a restart or update.
-- **Privacy by design:** member IDs are different for every server and room, and the logs contain no names, IDs or IP addresses.
+- **Privacy by design:** room codes and passwords never reach the server, member IDs are different for every server and room, and the logs contain no names, IDs, codes or IP addresses.
 - **Small and portable:** a single static Rust binary in a non-root Alpine image (amd64, arm64, arm/v7) with a built-in healthcheck, and a Helm chart with an optional Ingress.
 
 The server is **not end-to-end encrypted**: it sees names, titles and play/pause in its rooms (never video, stream links or add-on addresses). If you need end-to-end encryption, use the plugin's Nostr rooms; the plugin's README [compares the two](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
@@ -66,7 +66,7 @@ The server speaks room protocol version **1**, documented in the plugin's [proto
 
 ## Security
 
-The server only accepts browser connections from Stremio's origins and never reads client IP addresses. [SECURITY.md](SECURITY.md) describes what it sees and keeps, and how to report a vulnerability.
+The server only accepts browser connections from Stremio's origins, and uses client addresses only to limit guessing (hashed, in memory, for a few minutes). [SECURITY.md](SECURITY.md) describes what it sees and keeps, and how to report a vulnerability.
 
 ## Development
 

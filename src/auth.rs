@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server passwords: SCRAM-SHA-256 (RFC 5802, RFC 7677). The password is never sent.
+//! Server passwords and room codes: SCRAM-SHA-256 (RFC 5802, RFC 7677). Neither is ever sent.
 
 use std::fmt;
 
@@ -14,9 +14,9 @@ pub const ITERATIONS: u32 = 600_000;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 18;
 
-type Key = [u8; 32];
+pub type Key = [u8; 32];
 
-fn hmac(key: &[u8], msg: &[u8]) -> Key {
+pub fn hmac(key: &[u8], msg: &[u8]) -> Key {
     let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC takes any key length");
     m.update(msg);
     m.finalize().into_bytes().into()
@@ -43,6 +43,38 @@ pub fn server_key(salted: &Key) -> Key {
 /// What both sides sign: the server's nonce for this connection, then the client's.
 pub fn auth_message(server_nonce: &str, client_nonce: &str) -> String {
     format!("stremiosync,{server_nonce},{client_nonce}")
+}
+
+/// The same for a room's code, so a password proof can't pass for a room proof.
+pub fn room_message(server_nonce: &str, client_nonce: &str) -> String {
+    format!("stremiosync-room,{server_nonce},{client_nonce}")
+}
+
+/// What the plugin derives from a room code (random and long, so no PBKDF2); the server gets the tag and two keys.
+pub struct RoomSecrets {
+    pub tag: Key,
+    pub client_key: Key,
+    pub stored_key: Key,
+    pub server_key: Key,
+}
+
+pub fn room_secrets(code: &str) -> RoomSecrets {
+    let salted = hmac(code.as_bytes(), b"stremiosync room key");
+    let client_key = client_key(&salted);
+    RoomSecrets {
+        tag: hmac(code.as_bytes(), b"stremiosync room tag"),
+        client_key,
+        stored_key: sha256(&client_key),
+        server_key: server_key(&salted),
+    }
+}
+
+/// The server's signature when `proof` shows the secret behind `stored_key`, else None.
+pub fn verify(stored_key: &Key, server_key: &Key, auth_message: &str, proof: &[u8]) -> Option<Key> {
+    let proof = Key::try_from(proof).ok()?;
+    let sig = hmac(stored_key, auth_message.as_bytes());
+    let client_key: Key = std::array::from_fn(|i| proof[i] ^ sig[i]);
+    bool::from(sha256(&client_key).ct_eq(stored_key)).then(|| server_signature(server_key, auth_message))
 }
 
 pub fn client_proof(client_key: &Key, auth_message: &str) -> Key {
@@ -95,13 +127,8 @@ impl Verifier {
         Self::new(password, &salt, ITERATIONS)
     }
 
-    /// The server's signature when `proof` shows the password, else None.
     pub fn check(&self, auth_message: &str, proof: &[u8]) -> Option<Key> {
-        let proof = Key::try_from(proof).ok()?;
-        let sig = hmac(&self.stored_key, auth_message.as_bytes());
-        let client_key: Key = std::array::from_fn(|i| proof[i] ^ sig[i]);
-        bool::from(sha256(&client_key).ct_eq(&self.stored_key))
-            .then(|| server_signature(&self.server_key, auth_message))
+        verify(&self.stored_key, &self.server_key, auth_message, proof)
     }
 }
 
@@ -156,6 +183,23 @@ mod tests {
             encode(&server_signature(&server_key(&salted), &am)),
             "VOAgCzchGHRG9fpygt-9uFBOPjYPXGzBog8LO4LcB_0"
         );
+    }
+
+    // the room test vector in the plugin's protocol.md
+    #[test]
+    fn shared_room_vector_with_the_plugin() {
+        let s = room_secrets("ABCDEFGHJKMNPQRS");
+        let am = room_message("server-nonce-1", "client-nonce-1");
+        assert_eq!(encode(&s.tag), "Lsv5Yeb_L6kZHf0nb19RfGq_Etz4W2glZNzYZFzgloA");
+        assert_eq!(encode(&s.stored_key), "pRnlnF-iFNxM8rQRw-B11tVXI9_0VmF1Vhi2J4GGJEA");
+        assert_eq!(encode(&s.server_key), "Af8DPBVeO7fupDB7Lqvp3QMck-SuQtrdEA4KjcZkiNs");
+        let proof = client_proof(&s.client_key, &am);
+        assert_eq!(encode(&proof), "L2WYCha38oG6tnpqIpF2K3s-KDJ4sT7zZuSM-s77zV8");
+        let sig = verify(&s.stored_key, &s.server_key, &am, &proof).unwrap();
+        assert_eq!(encode(&sig), "Q17D9UO-VXFKocWyJlZhl3HJtGtnTNloMayTsE8Tsq4");
+        // a password proof made with the same key doesn't pass for a room proof
+        let wrong = client_proof(&s.client_key, &auth_message("server-nonce-1", "client-nonce-1"));
+        assert!(verify(&s.stored_key, &s.server_key, &am, &wrong).is_none());
     }
 
     #[test]

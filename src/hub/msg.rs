@@ -17,9 +17,18 @@ pub struct Hello {
     /// Secret, 8-64 characters; others only see a hash of it.
     pub id: String,
     pub auth: Option<HelloAuth>,
+    /// Joining: proof of the room's code (`room` is then its tag).
+    #[serde(rename = "roomAuth")]
+    pub room_auth: Option<HelloAuth>,
+    /// Creating: the room's tag and keys, made from a code only the client knows.
+    #[serde(rename = "roomKeys")]
+    pub room_keys: Option<RoomKeys>,
     /// From the server's `hi`, never read from the client.
     #[serde(skip)]
     pub server_nonce: String,
+    /// The client's address, hashed; set by the server for its guess limits.
+    #[serde(skip)]
+    pub client: Option<[u8; 16]>,
     pub room: String,
     pub create: bool,
     pub mode: String,
@@ -30,6 +39,14 @@ pub struct Hello {
     pub max_diff: Option<f64>,
     /// Any JSON value, so a bad avatar is ignored instead of dropping the message.
     pub avatar: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RoomKeys {
+    pub tag: String,
+    pub stored: String,
+    pub server: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -131,7 +148,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum ClientMsg {
-    Hello(Hello),
+    Hello(Box<Hello>),
     Ping(Ping),
     Status(Status),
     Play(Playback),
@@ -206,8 +223,9 @@ pub enum ServerMsg<'a> {
     /// First message on every connection, before the client's hello.
     Hi {
         v: u32,
+        nonce: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
-        auth: Option<HiAuth<'a>>,
+        auth: Option<HiAuth>,
     },
     Welcome {
         you: &'a str,
@@ -217,6 +235,9 @@ pub enum ServerMsg<'a> {
         /// Proof that the server knows the password too.
         #[serde(rename = "serverSig", skip_serializing_if = "Option::is_none")]
         server_sig: Option<String>,
+        /// Proof that the server holds the room's keys.
+        #[serde(rename = "roomSig", skip_serializing_if = "Option::is_none")]
+        room_sig: Option<String>,
     },
     /// With the room view when both changed, so they arrive together.
     State {
@@ -241,12 +262,11 @@ pub enum ServerMsg<'a> {
     Restart,
 }
 
-/// What a password proof needs.
+/// What a password proof needs, besides the nonce.
 #[derive(Debug, Serialize)]
-pub struct HiAuth<'a> {
+pub struct HiAuth {
     pub salt: String,
     pub iter: u32,
-    pub nonce: &'a str,
 }
 
 pub fn encode(msg: &ServerMsg) -> Utf8Bytes {

@@ -19,12 +19,17 @@ const PASSWORD: &str = "pw";
 const ITER: u32 = 1000;
 
 async fn start(password: &str) -> String {
+    start_with(password, false).await
+}
+
+async fn start_with(password: &str, trust_proxy: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let config = Config {
         password: (!password.is_empty()).then(|| Verifier::new(password, b"protocol-salt-01", ITER)),
         limits: Default::default(),
         state_file: None,
+        trust_proxy,
         extra_origins: vec![],
     };
     tokio::spawn(serve(listener, config, std::future::pending()));
@@ -81,12 +86,47 @@ async fn expect_room(ws: &mut Ws) -> Value {
     if v["t"] == "room" { v } else { v["room"].clone() }
 }
 
+/// Room codes the tests made, by tag: as with the plugin, the server never sees them.
+static CODES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn code_of(tag: &str) -> Option<String> {
+    CODES
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(t, _)| t == tag)
+        .map(|(_, c)| c.clone())
+}
+
+/// A new room's tag and keys, from a code only this client knows.
+fn room_keys() -> Value {
+    let mut b = [0u8; 16];
+    rand::fill(&mut b);
+    let code: String = b
+        .iter()
+        .map(|x| b"ABCDEFGHJKMNPQRSTUVWXYZ23456789"[*x as usize % 31] as char)
+        .collect();
+    let s = auth::room_secrets(&code);
+    CODES.lock().unwrap().push((auth::encode(&s.tag), code));
+    json!({"tag": auth::encode(&s.tag), "stored": auth::encode(&s.stored_key), "server": auth::encode(&s.server_key)})
+}
+
+/// Proof of a room's code on this connection, and the signature to expect back.
+fn prove_room(hi: &Value, code: &str, client_nonce: &str) -> (Value, String) {
+    let s = auth::room_secrets(code);
+    let am = auth::room_message(hi["nonce"].as_str().unwrap(), client_nonce);
+    (
+        json!({"nonce": client_nonce, "proof": auth::encode(&auth::client_proof(&s.client_key, &am))}),
+        auth::encode(&auth::server_signature(&s.server_key, &am)),
+    )
+}
+
 /// The plugin's side of the login: the hello's `auth`, and the signature to expect back.
 fn prove(hi: &Value, password: &str, client_nonce: &str) -> (Value, String) {
     let a = &hi["auth"];
     let salt = auth::decode(a["salt"].as_str().unwrap()).unwrap();
     let salted = auth::salted_password(password, &salt, a["iter"].as_u64().unwrap() as u32);
-    let am = auth::auth_message(a["nonce"].as_str().unwrap(), client_nonce);
+    let am = auth::auth_message(hi["nonce"].as_str().unwrap(), client_nonce);
     let proof = auth::client_proof(&auth::client_key(&salted), &am);
     let sig = auth::server_signature(&auth::server_key(&salted), &am);
     (
@@ -102,7 +142,7 @@ async fn open(addr: &str) -> (Ws, Value) {
     (ws, hi)
 }
 
-/// Joins as the plugin does, password and all.
+/// Joins as the plugin does: the password and the room's code proven, the server's proofs checked.
 async fn hello(addr: &str, mut v: Value) -> (Ws, Value) {
     let (mut ws, hi) = open(addr).await;
     let mut sig = None;
@@ -111,12 +151,25 @@ async fn hello(addr: &str, mut v: Value) -> (Ws, Value) {
         v["auth"] = a;
         sig = Some(s);
     }
+    let mut room_sig = None;
+    if v["create"] == true {
+        v["roomKeys"] = room_keys();
+    } else if let Some(code) = v["room"].as_str().and_then(code_of) {
+        let (a, s) = prove_room(&hi, &code, "client-nonce-02");
+        v["roomAuth"] = a;
+        room_sig = Some(s);
+    }
     send(&mut ws, v).await;
     let welcome = expect(&mut ws, "welcome").await;
     assert_eq!(
         welcome.get("serverSig").and_then(Value::as_str),
         sig.as_deref(),
         "the server's proof"
+    );
+    assert_eq!(
+        welcome.get("roomSig").and_then(Value::as_str),
+        room_sig.as_deref(),
+        "the room proof"
     );
     (ws, welcome)
 }
@@ -160,7 +213,8 @@ async fn foreign_origin_rejected() {
 #[tokio::test]
 async fn hi_comes_first_and_says_whether_a_password_is_needed() {
     let (_ws, hi) = open(&start("").await).await;
-    assert_eq!(hi, json!({"t":"hi","v":PROTO_VERSION}));
+    assert_eq!(hi.as_object().unwrap().len(), 3, "t, v and nonce only: {hi}");
+    assert_eq!(hi["v"], PROTO_VERSION);
     let addr = start("pw").await;
     let (_ws, hi) = open(&addr).await;
     assert_eq!(hi["auth"]["iter"], ITER);
@@ -170,8 +224,8 @@ async fn hi_comes_first_and_says_whether_a_password_is_needed() {
     );
     // a fresh nonce on every connection
     let (_ws2, hi2) = open(&addr).await;
-    assert_ne!(hi["auth"]["nonce"], hi2["auth"]["nonce"]);
-    assert!(auth::decode(hi["auth"]["nonce"].as_str().unwrap()).unwrap().len() >= 16);
+    assert_ne!(hi["nonce"], hi2["nonce"]);
+    assert!(auth::decode(hi["nonce"].as_str().unwrap()).unwrap().len() >= 16);
     // and /health says so too
     let mut s = TcpStream::connect(&addr).await.unwrap();
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -210,16 +264,76 @@ async fn join_errors() {
     let (mut ws, hi) = open(&addr).await;
     send(
         &mut ws,
-        json!({"t":"hello","v":1,"room":"zzzzzz","auth":prove(&hi, "pw", "client-nonce-01").0}),
+        json!({"t":"hello","v":1,"room":"","auth":prove(&hi, "pw", "client-nonce-01").0}),
     )
     .await;
-    let e = expect(&mut ws, "error").await;
-    assert_eq!(e["code"], "noroom");
-    assert_eq!(e["msg"], "No room with code ZZZZZZ on this server");
+    assert_eq!(expect(&mut ws, "error").await["code"], "noroom");
     // another protocol version is told so before anything else
     let (mut ws, _) = open(&addr).await;
     send(&mut ws, json!({"t":"hello","v":2,"create":true})).await;
     assert_eq!(expect(&mut ws, "error").await["code"], "version");
+}
+
+#[tokio::test]
+async fn a_sniffed_join_gets_nobody_in() {
+    let addr = start("").await;
+    let (_host, w) = hello(&addr, json!({"t":"hello","v":1,"id":"host-0001","create":true})).await;
+    let tag = w["room"].as_str().unwrap();
+    let code = code_of(tag).unwrap();
+    assert!(!w.to_string().contains(&code), "the server never says the code");
+    // what someone watching a guest join would see: the tag and a proof for that connection
+    let (mut guest, hi) = open(&addr).await;
+    let seen =
+        json!({"t":"hello","v":1,"id":"guest-0001","room":tag,"roomAuth":prove_room(&hi, &code, "client-nonce-03").0});
+    assert!(!seen.to_string().contains(&code), "nor does the client");
+    send(&mut guest, seen.clone()).await;
+    expect(&mut guest, "welcome").await;
+    // replayed on another connection, with another id: no
+    let (mut thief, _) = open(&addr).await;
+    let mut replay = seen;
+    replay["id"] = json!("thief-0001");
+    send(&mut thief, replay).await;
+    assert_eq!(expect(&mut thief, "error").await["code"], "noroom");
+}
+
+#[tokio::test]
+async fn behind_a_proxy_each_viewer_has_their_own_guess_limit() {
+    let addr = start_with("", true).await;
+    let (_host, w) = hello(&addr, json!({"t":"hello","v":1,"id":"host-0001","create":true})).await;
+    let tag = w["room"].as_str().unwrap().to_string();
+    let code = code_of(&tag).unwrap();
+    // as a proxy forwards them: whatever a client wrote, then the address the proxy saw
+    let via = |seen: &str| {
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut()
+            .insert("Origin", HeaderValue::from_static("https://web.stremio.com"));
+        req.headers_mut().insert(
+            "X-Forwarded-For",
+            HeaderValue::from_str(&format!("1.1.1.1, {seen}")).unwrap(),
+        );
+        req
+    };
+    let join = |seen: &'static str, tag: String, code: Option<String>| {
+        let req = via(seen);
+        async move {
+            let (mut ws, _) = connect_async(req).await.unwrap();
+            let hi = expect(&mut ws, "hi").await;
+            let mut v = json!({"t":"hello","v":1,"room":tag});
+            if let Some(c) = code {
+                v["roomAuth"] = prove_room(&hi, &c, "client-nonce-04").0;
+            }
+            send(&mut ws, v).await;
+            expect_where(&mut ws, "an answer", |v| v["t"] == "welcome" || v["t"] == "error").await
+        }
+    };
+    for i in 0..20 {
+        let e = join("203.0.113.1", format!("wrong-tag-{i}"), None).await;
+        assert_eq!(e["code"], "noroom");
+    }
+    let held = join("203.0.113.1", tag.clone(), Some(code.clone())).await;
+    assert_eq!(held["code"], "busy", "that viewer is held up, even with the right code");
+    let other = join("203.0.113.2", tag, Some(code)).await;
+    assert_eq!(other["t"], "welcome", "another viewer behind the same proxy isn't");
 }
 
 #[tokio::test]
@@ -237,11 +351,9 @@ async fn create_join_and_sync() {
     assert_eq!(sync["room"]["hostId"], host_id);
     assert_eq!(sync["room"]["mode"], "host");
 
-    // codes are typed loosely by people
-    let typed = format!("{}-{}", &code[..3], &code[3..]).to_lowercase();
     let (mut guest, gw) = hello(
         &addr,
-        json!({"t":"hello","v":1,"name":"Guest","id":"guest-001","room":typed}),
+        json!({"t":"hello","v":1,"name":"Guest","id":"guest-001","room":code}),
     )
     .await;
     assert_eq!(gw["room"], code.as_str());

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::auth::{self, Verifier};
-use crate::hub::msg::Hello;
+use crate::hub::msg::{Hello, HelloAuth};
 use crate::hub::{EMPTY_ROOM_MS, HOST_GRACE_MS, JoinError, Limits, Outlet};
 use serde_json::Value;
 
@@ -86,10 +86,10 @@ fn wrong_replayed_or_malformed_proofs_are_refused() {
 
 #[test]
 fn asking_without_a_proof_is_not_a_guess() {
-    use crate::hub::GUESS_BURST;
+    use crate::hub::PASSWORD_LIMIT;
     let hub = password_hub();
     let (o, _r) = Outlet::new();
-    for _ in 0..(GUESS_BURST as usize * 3) {
+    for _ in 0..(PASSWORD_LIMIT.total_burst as usize * 3) {
         let e = hub
             .join(&hello(r#"{"t":"hello","v":1,"create":true}"#), o.clone(), 0)
             .unwrap_err();
@@ -99,35 +99,176 @@ fn asking_without_a_proof_is_not_a_guess() {
         .unwrap();
 }
 
+fn from(mut h: Hello, address: u8) -> Hello {
+    h.client = Some([address; 16]);
+    h
+}
+
 #[test]
-fn guessing_passwords_is_limited() {
-    use crate::hub::{GUESS_BURST, GUESS_REFILL_MS};
+fn wrong_passwords_hold_up_that_address_only() {
+    use crate::hub::PASSWORD_LIMIT;
     let hub = password_hub();
     let (o, _r) = Outlet::new();
-    for i in 0..GUESS_BURST as usize {
-        let h = proved("guess", "server-nonce-1", &format!("client-nonce-{i}"));
+    let guess = |i: usize| from(proved("guess", "server-nonce-1", &format!("client-nonce-{i:02}")), 1);
+    for i in 0..PASSWORD_LIMIT.burst as usize {
+        assert_eq!(hub.join(&guess(i), o.clone(), 0).unwrap_err(), JoinError::Password);
+    }
+    // used up for that address: even the right password waits, or guessing would go on
+    let right = |a| from(proved("secret", "server-nonce-1", "client-nonce-ok"), a);
+    assert_eq!(hub.join(&right(1), o.clone(), 0).unwrap_err(), JoinError::Busy);
+    hub.join(&right(2), o.clone(), 0).unwrap();
+    hub.join(&right(1), o, PASSWORD_LIMIT.refill_ms as i64).unwrap();
+}
+
+#[test]
+fn many_addresses_guessing_passwords_hold_up_newcomers_but_not_members() {
+    use crate::hub::PASSWORD_LIMIT;
+    let hub = password_hub();
+    let (o, _r) = Outlet::new();
+    let mut member = proved("secret", "server-nonce-1", "client-nonce-ok");
+    member.id = "member-secret-1".into();
+    let s = hub.join(&from(member, 9), o.clone(), 0).unwrap();
+    for i in 0..PASSWORD_LIMIT.total_burst as usize {
+        let h = from(
+            proved("guess", "server-nonce-1", &format!("client-nonce-{i:03}")),
+            (i % 200) as u8,
+        );
         assert_eq!(hub.join(&h, o.clone(), 0).unwrap_err(), JoinError::Password);
     }
-    // the allowance is used up: checks pause, for the right password too
-    let right = || proved("secret", "server-nonce-1", "client-nonce-x");
-    assert_eq!(
-        hub.join(&proved("guess", "server-nonce-1", "client-nonce-y"), o.clone(), 0)
-            .unwrap_err(),
-        JoinError::Busy
-    );
-    assert_eq!(hub.join(&right(), o.clone(), 0).unwrap_err(), JoinError::Busy);
-    // and come back over time
-    hub.join(&right(), o, GUESS_REFILL_MS as i64).unwrap();
+    let newcomer = from(proved("secret", "server-nonce-1", "client-nonce-ok"), 250);
+    assert_eq!(hub.join(&newcomer, o.clone(), 0).unwrap_err(), JoinError::Busy);
+    // back to their own slot: still has to prove the password and the code, but isn't held up
+    let mut back = hello(&format!(
+        r#"{{"t":"hello","v":1,"room":"{}","id":"member-secret-1"}}"#,
+        s.code
+    ));
+    back.auth = proved("secret", TEST_NONCE, "client-nonce-ok").auth;
+    hub.join(&from(back, 9), o, 0).unwrap();
 }
 
 #[test]
 fn hi_tells_whether_a_password_is_needed() {
     let open: Value = serde_json::from_str(Hub::new(None).hi("n0nce").as_str()).unwrap();
-    assert_eq!(open, serde_json::json!({"t":"hi","v":1}));
+    assert_eq!(open, serde_json::json!({"t":"hi","v":1,"nonce":"n0nce"}));
     let hi: Value = serde_json::from_str(password_hub().hi("n0nce").as_str()).unwrap();
+    assert_eq!(hi["nonce"], "n0nce");
     assert_eq!(hi["auth"]["iter"], 1000);
-    assert_eq!(hi["auth"]["nonce"], "n0nce");
     assert_eq!(auth::decode(hi["auth"]["salt"].as_str().unwrap()).unwrap(), SALT);
+}
+
+#[test]
+fn rooms_are_joined_with_a_proof_of_the_code_never_the_code() {
+    let hub = Hub::new(None);
+    let code = new_code();
+    let s = auth::room_secrets(&code);
+    let (o, mut r) = Outlet::new();
+    let mut create = hello(r#"{"t":"hello","v":1,"create":true,"id":"host-0001"}"#);
+    create.room_keys = Some(crate::hub::msg::RoomKeys {
+        tag: auth::encode(&s.tag),
+        stored: auth::encode(&s.stored_key),
+        server: auth::encode(&s.server_key),
+    });
+    let host = hub.join(&create, o, 0).unwrap();
+    assert_eq!(host.code, auth::encode(&s.tag), "the server knows the room by its tag");
+    assert!(last_of(&drain(&mut r), "welcome").get("roomSig").is_none());
+    // the same tag again
+    let (o, _r) = Outlet::new();
+    let mut again = hello(r#"{"t":"hello","v":1,"create":true}"#);
+    again.room_keys = create.room_keys.take();
+    assert_eq!(hub.join(&again, o.clone(), 0).unwrap_err(), JoinError::Taken);
+    // a client too old to send keys
+    let mut old = hello(r#"{"t":"hello","v":1,"create":true}"#);
+    old.room_keys = None;
+    assert_eq!(hub.join(&old, o.clone(), 0).unwrap_err(), JoinError::Version);
+
+    let join = |auth: HelloAuth, nonce: &str| {
+        let mut h = hello(&format!(
+            r#"{{"t":"hello","v":1,"room":"{}","id":"guest-0001"}}"#,
+            host.code
+        ));
+        h.room_auth = Some(auth);
+        h.server_nonce = nonce.into();
+        h
+    };
+    // knowing the tag isn't enough: a proof of another code, a proof sniffed on another connection
+    let wrong = room_proof("ABCDEFGHJKMNPQRS", "n-1", "client-nonce-1");
+    assert_eq!(
+        hub.join(&join(wrong, "n-1"), o.clone(), 0).unwrap_err(),
+        JoinError::NoRoom
+    );
+    let sniffed = room_proof(&code, "n-1", "client-nonce-1");
+    assert_eq!(
+        hub.join(&join(sniffed, "n-2"), o.clone(), 0).unwrap_err(),
+        JoinError::NoRoom
+    );
+    // the right one, and the server proves it holds the room's keys
+    let (o, mut r) = Outlet::new();
+    hub.join(&join(room_proof(&code, "n-3", "client-nonce-3"), "n-3"), o, 0)
+        .unwrap();
+    let am = auth::room_message("n-3", "client-nonce-3");
+    let expected = auth::encode(&auth::server_signature(&s.server_key, &am));
+    assert_eq!(last_of(&drain(&mut r), "welcome")["roomSig"], expected);
+}
+
+#[test]
+fn guessing_room_codes_is_limited() {
+    use crate::hub::CODE_LIMIT;
+    let hub = Hub::new(None);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"host-0001"}"#, 0);
+    let (o, _r) = Outlet::new();
+    let attempt = |tag: &str, id: &str, address: u8, now| {
+        hub.join(
+            &from(
+                hello(&format!(r#"{{"t":"hello","v":1,"room":"{tag}","id":"{id}"}}"#)),
+                address,
+            ),
+            o.clone(),
+            now,
+        )
+    };
+    // the plugin's settings check (no room) isn't a guess
+    for _ in 0..50 {
+        assert_eq!(attempt("", "checker-1", 1, 0).unwrap_err(), JoinError::NoRoom);
+    }
+    for i in 0..CODE_LIMIT.burst as usize {
+        assert_eq!(
+            attempt(&format!("wrong-tag-{i}"), "guesser-1", 1, 0).unwrap_err(),
+            JoinError::NoRoom
+        );
+    }
+    // that address waits, for the right code too; others don't
+    assert_eq!(attempt(&host.code, "newcomer1", 1, 0).unwrap_err(), JoinError::CodeBusy);
+    attempt(&host.code, "newcomer2", 2, 0).unwrap();
+    attempt(&host.code, "newcomer1", 1, CODE_LIMIT.refill_ms as i64).unwrap();
+}
+
+#[test]
+fn many_addresses_guessing_codes_hold_up_newcomers_but_not_members() {
+    use crate::hub::CODE_LIMIT;
+    let hub = Hub::new(None);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":1,"create":true,"id":"host-0001"}"#, 0);
+    let (o, _r) = Outlet::new();
+    let attempt = |tag: &str, id: &str, address: u8, now| {
+        hub.join(
+            &from(
+                hello(&format!(r#"{{"t":"hello","v":1,"room":"{tag}","id":"{id}"}}"#)),
+                address,
+            ),
+            o.clone(),
+            now,
+        )
+    };
+    for i in 0..CODE_LIMIT.total_burst as usize {
+        assert_eq!(
+            attempt(&format!("wrong-tag-{i}"), "guesser-1", (i % 200) as u8, 0).unwrap_err(),
+            JoinError::NoRoom
+        );
+    }
+    assert_eq!(
+        attempt(&host.code, "newcomer1", 250, 0).unwrap_err(),
+        JoinError::CodeBusy
+    );
+    attempt(&host.code, "host-0001", 251, 0).unwrap();
 }
 
 #[test]
@@ -414,5 +555,5 @@ fn another_protocol_version_is_refused_clearly() {
     let old = hello(r#"{"t":"hello","v":2,"create":true}"#);
     let e = hub.join(&old, o, 0).unwrap_err();
     assert_eq!(e, JoinError::Version);
-    assert!(e.message("").contains("update the plugin"));
+    assert!(e.message().contains("update the plugin"));
 }

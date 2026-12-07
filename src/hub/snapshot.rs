@@ -29,6 +29,8 @@ type Id = [u8; 12];
 #[derive(Serialize, Deserialize)]
 pub(super) struct SRoom<'a> {
     code: Cow<'a, str>,
+    stored_key: [u8; 32],
+    server_key: [u8; 32],
     host: Id,
     host_mode: bool,
     pause_when: u8,
@@ -139,6 +141,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Snapshot<'static>, String> {
 fn save_room(r: &Room) -> SRoom<'_> {
     SRoom {
         code: Cow::Borrowed(&r.code),
+        stored_key: r.stored_key,
+        server_key: r.server_key,
         host: id(&r.host),
         host_mode: r.mode == Mode::Host,
         pause_when: match r.pause_when {
@@ -194,6 +198,8 @@ fn save_room(r: &Room) -> SRoom<'_> {
 pub(super) fn load_room(s: SRoom, now: i64) -> Room {
     Room {
         code: s.code.into_owned(),
+        stored_key: s.stored_key,
+        server_key: s.server_key,
         host: unid(&s.host),
         mode: if s.host_mode { Mode::Host } else { Mode::Shared },
         pause_when: match s.pause_when {

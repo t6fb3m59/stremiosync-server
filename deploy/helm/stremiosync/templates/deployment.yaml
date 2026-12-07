@@ -62,6 +62,10 @@ spec:
             - name: STREMIOSYNC_ORIGINS
               value: {{ .Values.origins | quote }}
             {{- end }}
+            {{- if .Values.trustProxy }}
+            - name: STREMIOSYNC_TRUST_PROXY
+              value: "true"
+            {{- end }}
             - name: STREMIOSYNC_MAX_ROOMS
               value: {{ .Values.limits.rooms | quote }}
             - name: STREMIOSYNC_MAX_MEMBERS

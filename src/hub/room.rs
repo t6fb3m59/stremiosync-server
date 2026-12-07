@@ -8,7 +8,8 @@ use serde_json::Value;
 use tracing::info;
 
 use super::msg::{MemberView, RoomView, ServerMsg, encode};
-use super::{Outlet, clamp_pos};
+use super::{Outlet, clamp_pos, short};
+use crate::auth::Key;
 
 /// Leaving this close to the end (seconds) is finishing, not dropping out.
 pub const FINISHED_S: f64 = 10.0;
@@ -143,7 +144,11 @@ pub(crate) struct Hold {
 }
 
 pub(crate) struct Room {
+    /// The room's tag: the server never learns its code.
     pub code: String,
+    /// For checking members' proofs of the code.
+    pub stored_key: Key,
+    pub server_key: Key,
     pub host: String,
     pub mode: Mode,
     pub pause_when: PauseWhen,
@@ -177,22 +182,17 @@ fn shown_drift(d: f64) -> f64 {
 }
 
 impl Room {
-    pub fn new(
-        code: String,
-        host: String,
-        mode: Mode,
-        pause_when: PauseWhen,
-        wait: bool,
-        max_diff: f64,
-        now: i64,
-    ) -> Self {
+    /// With the default rules; the creator's are set after.
+    pub fn new(code: String, (stored_key, server_key): (Key, Key), host: String, now: i64) -> Self {
         Self {
             code,
+            stored_key,
+            server_key,
             host,
-            mode,
-            pause_when,
-            wait,
-            max_diff,
+            mode: Mode::Shared,
+            pause_when: PauseWhen::Anyone,
+            wait: false,
+            max_diff: 0.0,
             excused: Vec::new(),
             hold: None,
             state: PlayState::new(now),
@@ -352,14 +352,14 @@ impl Room {
         }
         let at = if self.state.at <= heard { heard.min(now) } else { now };
         if dur > 0.0 && self.state.expected(at) >= dur - FINISHED_S {
-            info!("room {}: a member finished the title", self.code);
+            info!("room {}: a member finished the title", short(&self.code));
             return;
         }
         self.state.pos = clamp_pos(self.state.expected(at));
         self.state.paused = true;
         self.state.at = now;
         self.state.seq += 1;
-        info!("room {}: a member dropped out, paused", self.code);
+        info!("room {}: a member dropped out, paused", short(&self.code));
         self.broadcast_state("away", name, now);
     }
 
@@ -481,7 +481,7 @@ impl Room {
             catchup: true,
         });
         self.dirty = true;
-        info!("room {}: waiting for a member to catch up", self.code);
+        info!("room {}: waiting for a member to catch up", short(&self.code));
         self.broadcast_state("catchup", name, now);
     }
 
@@ -536,7 +536,11 @@ impl Room {
     pub fn remove_member(&mut self, id: &str, now: i64) {
         let Some(gone) = self.members.remove(id) else { return };
         self.excused.retain(|e| e != id);
-        info!("room {}: a member left ({} in the room)", self.code, self.members.len());
+        info!(
+            "room {}: a member left ({} in the room)",
+            short(&self.code),
+            self.members.len()
+        );
         if gone.watching {
             self.dropout(id, &gone.name, gone.last_seen, now, gone.dur);
         }

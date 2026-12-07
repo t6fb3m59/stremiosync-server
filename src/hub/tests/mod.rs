@@ -12,8 +12,9 @@ mod views;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::msg::{ClientMsg, Hello};
+use super::msg::{ClientMsg, Hello, HelloAuth, RoomKeys};
 use super::{Hub, Outlet, Session};
+use crate::auth;
 use axum::extract::ws::Utf8Bytes;
 
 /// Parses a client message, as the connection does.
@@ -21,11 +22,57 @@ pub fn msg(json: &str) -> ClientMsg {
     ClientMsg::parse(json).unwrap_or_else(|| panic!("not a valid message: {json}"))
 }
 
-/// Parses a hello.
+thread_local! {
+    /// Room codes the tests made, by tag: only clients know codes.
+    static CODES: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
+}
+
+pub const TEST_NONCE: &str = "test-server-nonce";
+
+/// A room code as the plugin makes it.
+pub fn new_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let mut b = [0u8; 16];
+    rand::fill(&mut b);
+    b.iter()
+        .map(|x| ALPHABET[*x as usize % ALPHABET.len()] as char)
+        .collect()
+}
+
+/// Parses a hello and, like the plugin, adds a new room's keys or the proof of a known room's code.
 pub fn hello(json: &str) -> Hello {
-    match msg(json) {
-        ClientMsg::Hello(h) => h,
+    let mut h = match msg(json) {
+        ClientMsg::Hello(h) => *h,
         other => panic!("not a hello: {other:?}"),
+    };
+    if h.server_nonce.is_empty() {
+        h.server_nonce = TEST_NONCE.into();
+    }
+    if h.create && h.room_keys.is_none() {
+        let code = new_code();
+        let s = auth::room_secrets(&code);
+        h.room_keys = Some(RoomKeys {
+            tag: auth::encode(&s.tag),
+            stored: auth::encode(&s.stored_key),
+            server: auth::encode(&s.server_key),
+        });
+        CODES.with(|c| c.borrow_mut().insert(auth::encode(&s.tag), code));
+    } else if !h.create
+        && h.room_auth.is_none()
+        && let Some(code) = CODES.with(|c| c.borrow().get(&h.room).cloned())
+    {
+        h.room_auth = Some(room_proof(&code, &h.server_nonce, "test-client-nonce"));
+    }
+    h
+}
+
+/// A proof of `code` on the connection with this nonce.
+pub fn room_proof(code: &str, server_nonce: &str, client_nonce: &str) -> HelloAuth {
+    let s = auth::room_secrets(code);
+    let am = auth::room_message(server_nonce, client_nonce);
+    HelloAuth {
+        nonce: client_nonce.into(),
+        proof: auth::encode(&auth::client_proof(&s.client_key, &am)),
     }
 }
 

@@ -82,12 +82,13 @@ Set with environment variables or the matching flags (`stremiosync-server --help
 | `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
 | `STREMIOSYNC_PASSWORD` | `--password` | empty (open) | Server password; see [Password](#password). Recommended whenever the server is reachable from the internet |
 | `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
+| `STREMIOSYNC_TRUST_PROXY` | `--trust-proxy` | off | Behind a reverse proxy: take each viewer's address from its `X-Forwarded-For`, so the guess limits are per viewer, not per proxy. Only if the server's port can't be reached without the proxy |
 | `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
 | `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
 | `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |
 | `STREMIOSYNC_STATE_FILE` | `--state-file` | empty (off) | Save the rooms here on shutdown and load them on start; see [below](#keeping-rooms-through-restarts). The image has a `/data` folder for it: mount a volume there and use `/data/rooms.snap` |
 
-By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60). Fixed limits: 64 KiB per message and 256 connections waiting to join. After 20 wrong passwords (one more allowed every 3 s), password checks pause for everyone for a moment, which makes guessing a password online impractical.
+By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60). Fixed limits: 64 KiB per message and 256 connections waiting to join. Wrong passwords are limited to 10 per address (then one every 3 s) and wrong room codes to 20 per address (then one a second), with a backstop for the whole server (100 and 200) against attacks from many addresses; members reconnecting to their own room are never held up. That makes guessing a password or a room code online impractical. Behind a reverse proxy, set `STREMIOSYNC_TRUST_PROXY`, or every viewer shares the proxy's address and its limit.
 
 ## Keeping rooms through restarts
 
@@ -165,6 +166,7 @@ server {
         proxy_pass http://127.0.0.1:30801;   # Kubernetes: http://<node-ip>:30801
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;   # for STREMIOSYNC_TRUST_PROXY
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_buffering off;

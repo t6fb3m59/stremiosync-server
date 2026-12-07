@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::hub::msg::ClientMsg;
-use crate::hub::{CODE_ALPHABET, avatar_index, clamp_name, clamp_pos, clamp_str, clean_src, new_code, norm_code};
+use crate::hub::{avatar_index, clamp_name, clamp_pos, clamp_str, clean_src};
 
 #[test]
 fn unknown_fields_are_ignored_and_missing_ones_default() {
@@ -43,19 +43,6 @@ fn clock_checks_ride_on_statuses_and_pings() {
     assert_eq!(msg(r#"{"t":"ping","c":7}"#).clock_check(), Some(7.0));
     assert_eq!(msg(r#"{"t":"ping"}"#).clock_check(), Some(0.0));
     assert_eq!(msg(r#"{"t":"play","pos":1}"#).clock_check(), None);
-}
-
-#[test]
-fn room_codes() {
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..1000 {
-        let c = new_code();
-        assert_eq!(c.len(), 6);
-        assert!(c.bytes().all(|b| CODE_ALPHABET.contains(&b)), "bad code {c}");
-        seen.insert(c);
-    }
-    assert!(seen.len() >= 990, "too many repeats: {}", seen.len());
-    assert_eq!(norm_code(" p6v-dy6 "), "P6VDY6");
 }
 
 #[test]
