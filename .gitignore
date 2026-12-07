@@ -1,0 +1,15 @@
+# build output
+target/
+dist/
+*.tgz
+
+# local settings for docker compose (can hold the server password)
+.env
+
+# editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

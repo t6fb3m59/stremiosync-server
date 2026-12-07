@@ -1,0 +1,97 @@
+# StremioSync server
+
+[![CI](https://github.com/t6fb3m59/stremiosync-server/actions/workflows/ci.yml/badge.svg)](https://github.com/t6fb3m59/stremiosync-server/actions/workflows/ci.yml)
+[![License: AGPL v3+](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+
+A small, self-hosted room server for [StremioSync](https://github.com/t6fb3m59/stremiosync-plugin), the watch-together plugin for Stremio Enhanced.
+
+The plugin works without a server: by default its rooms run through public Nostr relays, end-to-end encrypted. This server is the alternative for people who want their own box with as few moving parts as possible. One container holds any number of rooms, stores nothing, and serves plain HTTP and WebSocket on a single port; TLS is provided by whatever you put in front of it.
+
+> Not affiliated with Stremio or Stremio Enhanced.
+
+## Features
+
+- **Rooms by code:** 6-character room codes, an optional server password, shared or host-only playback control, and a host crown that survives a brief disconnect.
+- **One authoritative play state per room**, with NTP-style clock checks and scheduled starts, so every player starts at the same moment.
+- **Room rules** set by the host: pause when someone drops out, wait for everyone to load, and a maximum time difference.
+- **Nothing stored:** rooms live in memory and close 10 minutes after they're empty.
+- **Privacy by design:** member IDs are different for every server and room, and the logs contain no names, IDs or IP addresses.
+- **Small and portable:** a single static Rust binary in a non-root Alpine image (amd64, arm64, arm/v7) with a built-in healthcheck, and a Helm chart with an optional Ingress.
+
+The server is **not end-to-end encrypted**: it sees names, titles and play/pause in its rooms (never video, stream links or add-on addresses). If you need end-to-end encryption, use the plugin's Nostr rooms; the plugin's README [compares the two](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
+
+## Quick start
+
+**Docker Compose:**
+
+```sh
+git clone https://github.com/t6fb3m59/stremiosync-server && cd stremiosync-server
+# optional: set STREMIOSYNC_PASSWORD in docker-compose.yml
+docker compose up -d --build
+curl http://localhost:47801/health
+```
+
+The published image is `docker.io/logicalkarma/stremiosync`.
+
+**Kubernetes (Helm):**
+
+```sh
+helm install sync deploy/helm/stremiosync -n media --create-namespace --set password.value=change-me
+```
+
+The chart exposes the HTTP port through a Service (`ClusterIP` by default, or `NodePort`/`LoadBalancer`) and can add an Ingress.
+
+## TLS in front
+
+```
+ Stremio Enhanced + plugin ══ wss:// ══ your TLS (reverse proxy, tunnel, …) ── http://server:47801
+```
+
+Stremio Enhanced runs the Stremio web app from `https://web.stremio.com`, so the browser only lets the plugin connect over **`wss://` with a certificate it trusts**; plain `ws://` is blocked except to `127.0.0.1`. Terminate TLS for the address your viewers will use and forward HTTP, including WebSocket upgrades, to port 47801. The [setup guide](docs/server-setup.md) has examples for Caddy (with a domain or a bare IP), nginx, Tailscale and Kubernetes.
+
+The server runs as a single instance (rooms are in memory); a restart ends open rooms.
+
+## Configuration
+
+| Environment variable | Flag | Default | Description |
+|---|---|---|---|
+| `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
+| `STREMIOSYNC_PASSWORD` | `--password` | empty | Server password; recommended whenever the server is reachable from the internet |
+| `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
+
+Limits: 200 rooms per server, 24 people per room, 64 KiB per message, 20 messages a second per connection (bursts of 60), and 256 connections waiting to join. After 20 wrong passwords (one more allowed every 3 s), password checks pause for everyone for a moment, which makes guessing a password online impractical.
+
+## Connecting the plugin
+
+In Stremio Enhanced: Settings → Plugins → StremioSync → **Servers**. Add your server's address (for example `watch.example.org`) and pick it for new rooms. A password is asked for once; the plugin keeps and sends only a key derived from it, never the password itself.
+
+The server speaks room protocol version **1**, documented in the plugin's [protocol reference](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md). A plugin speaking another version is refused with a clear message asking to update.
+
+## Security
+
+The server only accepts browser connections from Stremio's origins and never reads client IP addresses. [SECURITY.md](SECURITY.md) describes what it sees and keeps, and how to report a vulnerability.
+
+## Development
+
+Requires Rust (stable); the image builds with Docker.
+
+```sh
+cargo run -- --listen 127.0.0.1:47801     # run locally
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+docker build -t stremiosync .
+```
+
+## Documentation
+
+- [Server setup](docs/server-setup.md): deployment and TLS examples
+- [Protocol](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md) and [how it works](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/how-it-works.md), in the plugin's repository
+
+## Contributing
+
+Issues and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) first.
+
+## License
+
+Copyright © 2026 LogicalKarma and StremioSync contributors.
+
+The StremioSync server is free software: you can redistribute it and/or modify it under the terms of the [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version. If you run a modified version of the server for others, the license requires you to offer them its source.

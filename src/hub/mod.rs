@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Rooms, by code. All state is behind one mutex; nothing awaits while holding it,
+//! and a member whose outbound queue fills up is disconnected.
+
+pub mod msg;
+pub mod room;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::extract::ws::Utf8Bytes;
+use rand::seq::IndexedRandom;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::sync::{Notify, mpsc};
+use tracing::info;
+
+pub use crate::clock::now_ms;
+use msg::{ClientMsg, Hello, ServerMsg, encode};
+pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, Media, Mode, PauseWhen, PlayState};
+use room::{Member, Room};
+
+pub const PROTO_VERSION: u32 = 1;
+
+pub const MAX_ROOMS: usize = 200;
+pub const MAX_MEMBERS: usize = 24;
+/// A member silent this long is offline; a closed connection keeps its slot this long.
+pub const OFFLINE_MS: i64 = 3_000;
+/// A host who drops may come back within this and keep the crown.
+pub const HOST_GRACE_MS: i64 = 20_000;
+pub const EMPTY_ROOM_MS: i64 = 10 * 60_000;
+/// Queued messages per member before it counts as a slow consumer.
+pub const OUTBOX: usize = 256;
+
+/// No look-alikes (0/O, 1/I/L).
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CODE_LEN: usize = 6;
+
+const MAX_NAME_CHARS: usize = 24;
+const MAX_KEY_BYTES: usize = 512;
+const MAX_TITLE_BYTES: usize = 200;
+/// Seconds (~11 days); anything larger is garbage.
+const MAX_POS: f64 = 1e6;
+/// Seconds; 0 = off.
+const MAX_DIFF_S: f64 = 300.0;
+const MAX_REPORTED_DELAY_MS: f64 = 2_000.0;
+
+#[derive(Clone)]
+pub struct Outlet {
+    pub tx: mpsc::Sender<Utf8Bytes>,
+    pub kill: Arc<Notify>,
+}
+
+impl Outlet {
+    pub fn new() -> (Self, mpsc::Receiver<Utf8Bytes>) {
+        let (tx, rx) = mpsc::channel(OUTBOX);
+        (
+            Self {
+                tx,
+                kill: Arc::new(Notify::new()),
+            },
+            rx,
+        )
+    }
+
+    fn send(&self, msg: &Utf8Bytes) {
+        if self.tx.try_send(msg.clone()).is_err() {
+            // slow consumer or gone
+            self.kill.notify_one();
+        }
+    }
+}
+
+/// A joined connection: its room and slot.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub code: String,
+    pub id: String,
+    conn: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinError {
+    Password,
+    NoRoom,
+    ServerFull,
+    RoomFull,
+    Version,
+    /// Too many wrong passwords lately: checks pause for everyone.
+    Busy,
+}
+
+impl JoinError {
+    pub fn message(self, code: &str) -> Utf8Bytes {
+        let (c, msg) = match self {
+            JoinError::Password => ("password", "Wrong server password".to_string()),
+            JoinError::NoRoom => ("noroom", format!("No room with code {code} on this server")),
+            JoinError::ServerFull => ("full", "This server has too many rooms open".to_string()),
+            JoinError::RoomFull => ("full", "This room is full".to_string()),
+            JoinError::Busy => (
+                "busy",
+                "Too many wrong passwords were tried on this server: try again in a minute".to_string(),
+            ),
+            JoinError::Version => (
+                "version",
+                format!(
+                    "This server runs StremioSync protocol {PROTO_VERSION}: update the plugin (or the server) so both are the same release"
+                ),
+            ),
+        };
+        encode(&ServerMsg::Error { code: c, msg: &msg })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    rooms: HashMap<String, Room>,
+    next_conn: u64,
+    next_order: u64,
+}
+
+pub struct Hub {
+    pass_key: Option<[u8; 32]>,
+    state: Mutex<State>,
+    /// Wrong passwords allowed now. Server-wide, since client addresses are never read.
+    guesses: Mutex<(f64, i64)>,
+}
+
+/// 20 wrong passwords at once, then one every 3 s.
+pub const GUESS_BURST: f64 = 20.0;
+pub const GUESS_REFILL_MS: f64 = 3000.0;
+
+fn sha256(s: &str) -> [u8; 32] {
+    Sha256::digest(s.as_bytes()).into()
+}
+
+/// Clients only ever send a key derived from the password, never the password itself.
+pub const PASS_KEY_PREFIX: &str = "stremiosync-server-password:";
+
+pub fn pass_key(password: &str) -> [u8; 32] {
+    sha256(&format!("{PASS_KEY_PREFIX}{password}"))
+}
+
+/// Public member id: a hash of the client's secret id.
+pub fn public_id(secret: &str) -> String {
+    let h = Sha256::digest(format!("stremiosync-member:{secret}").as_bytes());
+    hex::encode(&h[..12])
+}
+
+fn random_secret() -> String {
+    let mut b = [0u8; 16];
+    rand::fill(&mut b);
+    hex::encode(b)
+}
+
+pub fn new_code() -> String {
+    let mut rng = rand::rng();
+    (0..CODE_LEN)
+        .map(|_| *CODE_ALPHABET.choose(&mut rng).expect("non-empty alphabet") as char)
+        .collect()
+}
+
+pub fn norm_code(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .collect::<String>()
+        .to_uppercase()
+}
+
+/// Truncates to `max` bytes on a char boundary.
+pub fn clamp_str(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+pub fn clamp_name(s: &str) -> String {
+    let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+    let t = cleaned.trim();
+    if t.is_empty() {
+        return "Guest".to_string();
+    }
+    t.chars()
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// A built-in avatar (0-11), "default" or "anonymous".
+pub fn avatar_index(a: Option<&Value>) -> Option<Value> {
+    match a? {
+        Value::String(s) if s == "default" || s == "anonymous" => Some(json!(s)),
+        v => v
+            .as_f64()
+            .filter(|a| a.fract() == 0.0 && (0.0..=11.0).contains(a))
+            .map(|a| json!(a as u8)),
+    }
+}
+
+/// At most 4 fingerprints of 16 lowercase hex digits.
+pub fn clean_src(src: &[String]) -> Vec<String> {
+    src.iter()
+        .filter(|f| f.len() == 16 && f.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .take(4)
+        .cloned()
+        .collect()
+}
+
+fn clean_diff(d: Option<f64>) -> f64 {
+    d.filter(|d| d.is_finite() && *d > 0.0)
+        .map_or(0.0, |d| d.min(MAX_DIFF_S))
+}
+
+pub(crate) fn clamp_pos(p: f64) -> f64 {
+    if p.is_finite() { p.clamp(0.0, MAX_POS) } else { 0.0 }
+}
+
+/// A client timestamp if plausible (not in the future, at most 10 s old), else `now`.
+fn client_time(at: f64, now: i64) -> i64 {
+    let at = if at.is_finite() { at as i64 } else { 0 };
+    if at <= 0 || at > now || now - at > 10_000 {
+        now
+    } else {
+        at
+    }
+}
+
+impl Hub {
+    pub fn new(password: &str) -> Self {
+        Self {
+            pass_key: (!password.is_empty()).then(|| pass_key(password)),
+            state: Mutex::new(State::default()),
+            guesses: Mutex::new((GUESS_BURST, 0)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // a panic while locked leaves the state usable
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn room_count(&self) -> usize {
+        self.lock().rooms.len()
+    }
+
+    /// Creates or joins a room (or takes back the member's slot).
+    pub fn join(&self, hello: &Hello, out: Outlet, now: i64) -> Result<Session, JoinError> {
+        if hello.v != f64::from(PROTO_VERSION) {
+            return Err(JoinError::Version);
+        }
+        if let Some(want) = &self.pass_key {
+            let mut g = self.guesses.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = (g.0 + (now - g.1).max(0) as f64 / GUESS_REFILL_MS).min(GUESS_BURST);
+            g.1 = now;
+            if g.0 < 1.0 {
+                return Err(JoinError::Busy); // the right password too, or guessing would go on
+            }
+            // constant-time comparison of fixed-size keys
+            let got = <[u8; 32]>::try_from(hex::decode(hello.pass_key.trim()).unwrap_or_default().as_slice())
+                .unwrap_or([0; 32]);
+            if !bool::from(got.ct_eq(want)) {
+                g.0 -= 1.0;
+                return Err(JoinError::Password);
+            }
+        }
+        let secret = if (8..=64).contains(&hello.id.len()) {
+            hello.id.clone()
+        } else {
+            random_secret()
+        };
+        let id = public_id(&secret);
+        let name = clamp_name(&hello.name);
+        let avatar = avatar_index(hello.avatar.as_ref());
+
+        let mut st = self.lock();
+        let st = &mut *st;
+        st.next_conn += 1;
+        let conn = st.next_conn;
+
+        let code = if hello.create && hello.room.is_empty() {
+            if st.rooms.len() >= MAX_ROOMS {
+                // full: close the longest-empty room
+                let oldest = st
+                    .rooms
+                    .values()
+                    .filter_map(|r| r.empty_since.map(|t| (t, r.code.clone())))
+                    .min();
+                match oldest {
+                    Some((_, c)) => {
+                        st.rooms.remove(&c);
+                        info!("room {c} closed (empty, server full)");
+                    }
+                    None => return Err(JoinError::ServerFull),
+                }
+            }
+            let mut code = new_code();
+            while st.rooms.contains_key(&code) {
+                code = new_code();
+            }
+            let mode = if hello.mode == "host" { Mode::Host } else { Mode::Shared };
+            let rule = PauseWhen::parse(&hello.pause_when).unwrap_or(PauseWhen::Anyone);
+            let wait = hello.wait.unwrap_or(false);
+            st.rooms.insert(
+                code.clone(),
+                Room::new(
+                    code.clone(),
+                    id.clone(),
+                    mode,
+                    rule,
+                    wait,
+                    clean_diff(hello.max_diff),
+                    now,
+                ),
+            );
+            info!("room {code} opened");
+            code
+        } else {
+            let code = norm_code(&hello.room);
+            let room = st.rooms.get(&code).ok_or(JoinError::NoRoom)?;
+            if !room.members.contains_key(&id) && room.members.len() >= MAX_MEMBERS {
+                return Err(JoinError::RoomFull);
+            }
+            code
+        };
+
+        let room = st.rooms.get_mut(&code).expect("room exists");
+        match room.members.get_mut(&id) {
+            // a reconnect takes back its slot
+            Some(m) => {
+                if m.connected {
+                    m.out.kill.notify_one();
+                }
+                m.conn = conn;
+                m.out = out.clone();
+                m.connected = true;
+                m.last_seen = now;
+                m.name = name.clone();
+                m.avatar = avatar;
+            }
+            None => {
+                st.next_order += 1;
+                room.members.insert(
+                    id.clone(),
+                    Member {
+                        id: id.clone(),
+                        name: name.clone(),
+                        order: st.next_order,
+                        conn,
+                        out: out.clone(),
+                        connected: true,
+                        last_seen: now,
+                        key: String::new(),
+                        in_player: false,
+                        paused: false,
+                        buf: false,
+                        drift: None,
+                        avatar,
+                        watching: false,
+                        dur: 0.0,
+                        ready_seq: -1,
+                        picking: false,
+                        delay: None,
+                    },
+                );
+            }
+        }
+        room.empty_since = None;
+        if room.host == id {
+            room.host_gone_since = None;
+        }
+        room.fix_host(now, HOST_GRACE_MS);
+        info!("room {code}: a member joined ({} in the room)", room.members.len());
+
+        out.send(&encode(&ServerMsg::Welcome {
+            you: &id,
+            room: &code,
+            v: PROTO_VERSION,
+            srv: now,
+        }));
+        room.dirty = true;
+        room.flush_view();
+        room.sync_member(&id, "sync", now);
+        Ok(Session { code, id, conn, name })
+    }
+
+    /// One message from a joined connection (clock checks are answered by the connection).
+    pub fn handle(&self, s: &Session, msg: ClientMsg, now: i64) {
+        let mut st = self.lock();
+        let Some(room) = st.rooms.get_mut(&s.code) else { return };
+        let Some(m) = room.members.get_mut(&s.id).filter(|m| m.conn == s.conn) else {
+            return; // slot taken over by a newer connection
+        };
+        m.last_seen = now;
+        let who = m.name.clone();
+        let is_host = s.id == room.host;
+        let can_control = is_host || room.mode == Mode::Shared;
+
+        match msg {
+            ClientMsg::Play(p) | ClientMsg::Pause(p) | ClientMsg::Seek(p) | ClientMsg::Rate(p) if !can_control => {
+                let _ = p;
+                m.out.send(&encode(&ServerMsg::Denied {
+                    msg: "Only the host controls playback",
+                }));
+                room.sync_member(&s.id, "revert", now);
+            }
+            ClientMsg::Play(p) => playback(room, "play", p, &s.id, &who, now),
+            ClientMsg::Pause(p) => playback(room, "pause", p, &s.id, &who, now),
+            ClientMsg::Seek(p) => playback(room, "seek", p, &s.id, &who, now),
+            ClientMsg::Rate(p) => set_rate(room, p, &who, now),
+            // "Start now" during a wait
+            ClientMsg::Go(_) => {
+                if can_control && room.hold.is_some() {
+                    if let Some(h) = room.hold.as_ref().filter(|h| h.catchup) {
+                        room.excused = h.waiting.clone(); // went on without them: see Room::check_diff
+                    }
+                    room.release(now);
+                    room.flush_view();
+                }
+            }
+            ClientMsg::MaxDiff(d) => {
+                if is_host {
+                    room.max_diff = clean_diff(d.max_diff);
+                    if room.max_diff == 0.0 {
+                        room.excused.clear();
+                        if room.hold.as_ref().is_some_and(|h| h.catchup) {
+                            room.release(now);
+                        }
+                    }
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Media(md) => {
+                let at = client_time(md.at, now);
+                m.key = clamp_str(&md.key, MAX_KEY_BYTES);
+                m.in_player = !md.key.is_empty();
+                let key = m.key.clone();
+                if is_host && !key.is_empty() && key != room.media.key {
+                    let old = room.state;
+                    room.hold = None;
+                    room.excused.clear();
+                    room.media = Media {
+                        key,
+                        title: clamp_str(&md.title, MAX_TITLE_BYTES),
+                        src: clean_src(&md.src),
+                    };
+                    room.state = PlayState {
+                        paused: md.paused,
+                        pos: clamp_pos(md.pos),
+                        at,
+                        rate: 1.0,
+                        seq: room.state.seq + 1,
+                        hold: false,
+                        catchup: false,
+                    };
+                    // whoever is on the new title is watching
+                    let new_key = room.media.key.clone();
+                    for x in room.members.values_mut() {
+                        x.watching = x.in_player && x.key == new_key;
+                        x.dur = 0.0;
+                    }
+                    room.begin_hold(&old, true, now);
+                    room.dirty = true;
+                    room.broadcast_state("media", &who, now);
+                    return;
+                }
+                if is_host && key == room.media.key {
+                    if !md.title.is_empty() {
+                        room.media.title = clamp_str(&md.title, MAX_TITLE_BYTES);
+                    }
+                    // the host's file became known or changed
+                    let src = clean_src(&md.src);
+                    if !src.is_empty() && src != room.media.src {
+                        room.media.src = src;
+                    }
+                }
+                let watching = m.in_player && !m.key.is_empty() && m.key == room.media.key;
+                let (dropped, arrived) = (m.watching && !watching, !m.watching && watching);
+                m.watching = watching;
+                let dur = m.dur;
+                if dropped {
+                    room.dropout(&s.id, &who, now, now, dur);
+                }
+                if arrived {
+                    room.hold_for_newcomer(&who, now);
+                }
+                room.check_hold(now);
+                room.dirty = true;
+            }
+            ClientMsg::Status(st_msg) => {
+                let at = client_time(st_msg.at, now);
+                m.key = clamp_str(&st_msg.key, MAX_KEY_BYTES);
+                m.in_player = st_msg.in_player;
+                m.picking = st_msg.pick && !st_msg.in_player;
+                m.paused = st_msg.paused;
+                m.buf = st_msg.buf;
+                if let Some(d) = st_msg
+                    .d
+                    .filter(|d| d.is_finite() && *d >= 0.0 && *d <= MAX_REPORTED_DELAY_MS)
+                {
+                    m.delay = Some(d);
+                }
+                m.drift = (st_msg.in_player && !m.key.is_empty() && m.key == room.media.key && st_msg.pos.is_finite())
+                    .then(|| clamp_pos(st_msg.pos) - room.state.expected(at));
+                let watching = m.in_player && !m.key.is_empty() && m.key == room.media.key;
+                if watching && st_msg.dur.is_finite() && st_msg.dur > 0.0 {
+                    m.dur = clamp_pos(st_msg.dur);
+                }
+                m.ready_seq = if watching { st_msg.rdy.unwrap_or(-1) } else { -1 };
+                let ready_now = m.ready_seq == room.state.seq;
+                let (dropped, arrived) = (m.watching && !watching, !m.watching && watching);
+                m.watching = watching;
+                let (dur, eligible, ready_seq) = (m.dur, m.picking || watching, m.ready_seq);
+                if dropped {
+                    room.dropout(&s.id, &who, now, now, dur);
+                }
+                if arrived && !ready_now {
+                    room.hold_for_newcomer(&who, now);
+                }
+                room.join_hold(&s.id, eligible, ready_seq);
+                room.check_hold(now);
+                room.check_diff(&s.id, &who, at, now);
+                room.dirty = true;
+            }
+            ClientMsg::Mode(md) => {
+                let mode = match md.mode.as_str() {
+                    "shared" => Some(Mode::Shared),
+                    "host" => Some(Mode::Host),
+                    _ => None,
+                };
+                if let Some(mode) = mode
+                    && is_host
+                {
+                    room.mode = mode;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::PauseWhen(p) => {
+                if let Some(rule) = PauseWhen::parse(&p.pause_when)
+                    && is_host
+                {
+                    room.pause_when = rule;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Wait(w) => {
+                if let Some(on) = w.wait
+                    && is_host
+                {
+                    room.wait = on;
+                    if !on {
+                        room.release(now);
+                    }
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Profile(p) => {
+                m.avatar = avatar_index(p.avatar.as_ref());
+                if !p.name.trim().is_empty() {
+                    m.name = clamp_name(&p.name);
+                }
+                room.dirty = true;
+            }
+            ClientMsg::Promote(p) => {
+                if is_host && room.members.contains_key(&p.id) {
+                    room.host = p.id;
+                    room.host_gone_since = None;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Resync(_) => room.sync_member(&s.id, "sync", now),
+            ClientMsg::Bye(_) => {
+                room.remove_member(&s.id, now);
+                // a host leaving on purpose hands over the crown now
+                if room.fix_host(now, -1) {
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Ping(_) | ClientMsg::Hello(_) => {}
+        }
+    }
+
+    /// The slot stays for OFFLINE_MS, so a quick reconnect takes it back.
+    pub fn disconnected(&self, s: &Session, now: i64) {
+        let mut st = self.lock();
+        let Some(room) = st.rooms.get_mut(&s.code) else { return };
+        if let Some(m) = room.members.get_mut(&s.id).filter(|m| m.conn == s.conn) {
+            m.connected = false;
+        }
+        let _ = now;
+    }
+
+    /// Frees a slot at once (leaving on purpose), unless a newer connection holds it.
+    pub fn leave(&self, s: &Session, now: i64) {
+        let mut st = self.lock();
+        let Some(room) = st.rooms.get_mut(&s.code) else { return };
+        if room.members.get(&s.id).is_none_or(|m| m.conn != s.conn) {
+            return;
+        }
+        room.remove_member(&s.id, now);
+    }
+
+    /// Housekeeping, twice a second: offline members, the crown, room views, empty rooms.
+    pub fn tick(&self, now: i64) {
+        let mut st = self.lock();
+        st.rooms.retain(|code, room| {
+            let mut silent = vec![];
+            let mut gone = vec![];
+            for m in room.members.values_mut() {
+                if now - m.last_seen <= OFFLINE_MS {
+                    continue;
+                }
+                if m.connected {
+                    m.out.kill.notify_one(); // a live client reconnects at once
+                }
+                if m.watching {
+                    m.watching = false; // crashed, frozen or offline: dropped out
+                    silent.push((m.id.clone(), m.name.clone(), m.last_seen, m.dur));
+                }
+                if !m.connected {
+                    gone.push(m.id.clone());
+                }
+            }
+            for (id, name, heard, dur) in silent {
+                room.dropout(&id, &name, heard, now, dur);
+            }
+            for id in gone {
+                room.remove_member(&id, now);
+            }
+            room.check_hold(now);
+            if room.fix_host(now, HOST_GRACE_MS) {
+                room.dirty = true;
+            }
+            room.flush_view();
+            let expired = room.members.is_empty() && room.empty_since.is_some_and(|t| now - t > EMPTY_ROOM_MS);
+            if expired {
+                info!("room {code} closed (empty)");
+            }
+            !expired
+        });
+    }
+}
+
+fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now: i64) {
+    let old = room.state;
+    // during a hold: a skip moves it, a play starts now, a pause ends it
+    let prev = room.hold.take();
+    let held = prev.is_some();
+    // play during a catch-up wait goes on without them (excused); anything else clears that
+    match prev {
+        Some(h) if h.catchup && t == "play" => room.excused = h.waiting,
+        _ => room.excused.clear(),
+    }
+    room.state.catchup = false;
+    room.state.hold = false;
+    room.state.paused = match t {
+        "play" => false,
+        "pause" => true,
+        _ => old.paused && !held,
+    };
+    if let Some(r) = valid_rate(p.rate) {
+        room.state.rate = r;
+    }
+    room.state.pos = clamp_pos(p.pos);
+    // plays are scheduled a moment ahead so everyone starts together
+    room.state.at = if t == "play" {
+        now + room.start_lead()
+    } else {
+        client_time(p.at, now)
+    };
+    room.state.seq += 1;
+    // their last status may predate a skip
+    if t == "play"
+        && let Some(m) = room.members.get_mut(id)
+    {
+        m.drift = Some(0.0);
+    }
+    if !(t == "play" && held) {
+        room.begin_hold(&old, false, now);
+    }
+    if held || room.hold.is_some() {
+        room.dirty = true;
+    }
+    room.broadcast_state(t, who, now);
+}
+
+pub const RATE_MIN: f64 = 0.25;
+pub const RATE_MAX: f64 = 4.0;
+
+fn valid_rate(r: f64) -> Option<f64> {
+    (r.is_finite() && (RATE_MIN..=RATE_MAX).contains(&r)).then_some(r)
+}
+
+/// A new speed: playing, the room continues from where it was at the old speed.
+fn set_rate(room: &mut Room, p: msg::Playback, who: &str, now: i64) {
+    let Some(rate) = valid_rate(p.rate) else { return };
+    if room.state.paused {
+        room.state.rate = rate;
+    } else {
+        let at = client_time(p.at, now);
+        // by the old speed, not the client's position
+        room.state.pos = clamp_pos(room.state.expected(at));
+        room.state.at = at;
+        room.state.rate = rate;
+    }
+    room.state.seq += 1;
+    room.broadcast_state("rate", who, now);
+}
+
+#[cfg(test)]
+mod tests;

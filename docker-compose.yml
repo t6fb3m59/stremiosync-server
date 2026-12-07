@@ -1,0 +1,16 @@
+# StremioSync server: plain HTTP + WebSocket on port 47801, nothing else.
+# Put your own TLS / reverse proxy / port forwarding in front of it.
+# (The Stremio plugin only connects over wss:// with a certificate it trusts.)
+services:
+  stremiosync:
+    build: .
+    image: stremiosync:local
+    # or skip the build and use the published image (remove "build: ." above):
+    # image: docker.io/logicalkarma/stremiosync:1
+    container_name: stremiosync
+    restart: unless-stopped
+    ports:
+      - "47801:47801"
+    environment:
+      STREMIOSYNC_PASSWORD: ""    # recommended: keeps strangers off your server
+      # STREMIOSYNC_ORIGINS: ""   # extra allowed browser origins, comma-separated

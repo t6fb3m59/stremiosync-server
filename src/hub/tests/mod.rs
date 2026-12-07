@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Hub tests, by topic. Times are server ms passed in by hand, so every test is deterministic.
+
+mod messages;
+mod presence;
+mod rooms;
+mod rules;
+mod timing;
+mod views;
+
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use super::msg::{ClientMsg, Hello};
+use super::{Hub, Outlet, Session};
+use axum::extract::ws::Utf8Bytes;
+
+/// Parses a client message, as the connection does.
+pub fn msg(json: &str) -> ClientMsg {
+    ClientMsg::parse(json).unwrap_or_else(|| panic!("not a valid message: {json}"))
+}
+
+/// Parses a hello.
+pub fn hello(json: &str) -> Hello {
+    match msg(json) {
+        ClientMsg::Hello(h) => h,
+        other => panic!("not a hello: {other:?}"),
+    }
+}
+
+/// Everything sent to a member since the last drain.
+pub fn drain(rx: &mut mpsc::Receiver<Utf8Bytes>) -> Vec<Value> {
+    let mut v = vec![];
+    while let Ok(b) = rx.try_recv() {
+        v.push(serde_json::from_str(b.as_str()).unwrap());
+    }
+    v
+}
+
+/// The last message of kind `t`, or null.
+pub fn last_of(msgs: &[Value], t: &str) -> Value {
+    msgs.iter().rev().find(|m| m["t"] == t).cloned().unwrap_or(Value::Null)
+}
+
+/// The last room view received: on its own, or carried by a state message.
+pub fn last_room(msgs: &[Value]) -> Value {
+    msgs.iter()
+        .rev()
+        .find_map(|m| match m["t"].as_str() {
+            Some("room") => Some(m.clone()),
+            Some("state") if m.get("room").is_some() => Some(m["room"].clone()),
+            _ => None,
+        })
+        .unwrap_or(Value::Null)
+}
+
+pub fn no_state(msgs: &[Value]) -> bool {
+    msgs.iter().all(|m| m["t"] != "state")
+}
+
+pub fn join(hub: &Hub, json: &str, now: i64) -> (Session, mpsc::Receiver<Utf8Bytes>) {
+    let (o, r) = Outlet::new();
+    (hub.join(&hello(json), o, now).unwrap(), r)
+}
+
+pub fn send(hub: &Hub, who: &Session, json: &str, now: i64) {
+    hub.handle(who, msg(json), now);
+}
+
+/// The host plays "tt1" from 10 s (at 1000 ms) and a guest, Gus, watches along.
+pub fn watching_room(rule: &str) -> (Hub, Session, Session, mpsc::Receiver<Utf8Bytes>) {
+    let hub = Hub::new("");
+    let (host, _) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":1,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
+        0,
+    );
+    let (guest, rg) = join(
+        &hub,
+        &format!(
+            r#"{{"t":"hello","v":1,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+            host.code
+        ),
+        0,
+    );
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt1","pos":10,"paused":false,"at":1000}"#,
+        1000,
+    );
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":10,"at":1000}"#,
+        1000,
+    );
+    (hub, host, guest, rg)
+}
+
+/// A status from someone on "tt1".
+pub fn status_at(hub: &Hub, who: &Session, pos: f64, paused: bool, rdy: Option<i64>, now: i64) {
+    let rdy = rdy.map_or(String::new(), |r| format!(r#","rdy":{r}"#));
+    send(
+        hub,
+        who,
+        &format!(r#"{{"t":"status","key":"tt1","inPlayer":true,"pos":{pos},"paused":{paused},"at":{now}{rdy}}}"#),
+        now,
+    );
+}
+
+/// Start lead with two members who haven't reported a delay: 60 ms + 30 ms margin.
+pub const DEFAULT_LEAD: i64 = 90;
