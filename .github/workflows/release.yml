@@ -11,14 +11,16 @@ on:
 permissions:
   contents: write
 
+# Built here, not passed between jobs: GitHub drops job outputs containing a secret's value,
+# and the namespace is usually the same as the Docker Hub user name.
+env:
+  IMAGE: docker.io/${{ vars.DOCKERHUB_NAMESPACE }}/stremiosync
+
 jobs:
   check:
     runs-on: ubuntu-latest
-    outputs:
-      image: ${{ steps.image.outputs.image }}
     steps:
       - name: Docker Hub settings are present
-        id: image
         env:
           USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -32,7 +34,6 @@ jobs:
             echo "::error::Missing Docker Hub settings:$missing"
             exit 1
           fi
-          echo "image=docker.io/$NAMESPACE/stremiosync" >> "$GITHUB_OUTPUT"
 
   image:
     needs: check
@@ -48,7 +49,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ needs.check.outputs.image }}
+          images: ${{ env.IMAGE }}
           # 1.2.3 → 1.2.3, 1.2, 1, latest. Pre-releases (1.2.3-rc.1) get only their own tag.
           tags: |
             type=semver,pattern={{version}}
@@ -79,8 +80,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
       - name: Helm chart, versioned by the tag
-        env:
-          IMAGE: ${{ needs.check.outputs.image }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           sed -i "s|^  repository: .*|  repository: $IMAGE|" deploy/helm/stremiosync/values.yaml
