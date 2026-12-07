@@ -41,31 +41,21 @@ helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n media --create-na
 
 Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
 
+**Kubernetes with automatic updates** (needs [Keel](https://keel.sh)):
+
+```sh
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n media --create-namespace \
+  --set password.value=change-me --set autoUpdate.keel=true
+```
+
+It follows new 1.x releases and keeps viewers in their rooms through each update; see [automatic updates](docs/server-setup.md#automatic-updates).
+
 The chart exposes the HTTP port through a Service (`ClusterIP` by default, or `NodePort`/`LoadBalancer`) and can add an Ingress.
 
-## TLS in front
+## Next steps
 
-```
- Stremio Enhanced + plugin ══ wss:// ══ your TLS (reverse proxy, tunnel, …) ── http://server:47801
-```
-
-Stremio Enhanced runs the Stremio web app from `https://web.stremio.com`, so the browser only lets the plugin connect over **`wss://` with a certificate it trusts**; plain `ws://` is blocked except to `127.0.0.1`. Terminate TLS for the address your viewers will use and forward HTTP, including WebSocket upgrades, to port 47801. The [setup guide](docs/server-setup.md) has examples for Caddy (with a domain or a bare IP), nginx, Tailscale and Kubernetes.
-
-The server runs as a single instance (rooms are in memory). A restart ends open rooms, unless `STREMIOSYNC_STATE_FILE` is set: then they're saved on shutdown and loaded on start, and viewers are back in their rooms a moment after the server is. See [keeping rooms through restarts](docs/server-setup.md#keeping-rooms-through-restarts), including why snapshots get slower on servers far above the default limits.
-
-## Configuration
-
-| Environment variable | Flag | Default | Description |
-|---|---|---|---|
-| `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
-| `STREMIOSYNC_PASSWORD` | `--password` | empty | Server password; recommended whenever the server is reachable from the internet |
-| `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
-| `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
-| `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
-| `STREMIOSYNC_STATE_FILE` | `--state-file` | empty (off) | Save the rooms to this file on shutdown (only when someone is connected) and load them on start, so viewers stay in their rooms through a restart. The file is deleted once loaded, and ignored if older than 5 minutes. About 30 bytes per viewer; at the default limits (240,000 viewers) about 7 MB, saved and loaded in well under a second. The image has a `/data` folder for it: mount a volume there and use `/data/rooms.snap` |
-| `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |
-
-By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60); the settings above change these. Fixed limits: 64 KiB per message and 256 connections waiting to join. After 20 wrong passwords (one more allowed every 3 s), password checks pause for everyone for a moment, which makes guessing a password online impractical.
+- **Put TLS in front.** The plugin only connects over `wss://` with a certificate the browser trusts, so the server needs a reverse proxy or tunnel that terminates TLS and forwards to port 47801. The [setup guide](docs/server-setup.md#tls-in-front) has examples for Caddy, nginx, Tailscale and Kubernetes.
+- **Adjust the settings** if you need to: the password, room and message limits, and keeping rooms through restarts are all in [Configuration](docs/server-setup.md#configuration).
 
 ## Connecting the plugin
 
@@ -89,7 +79,7 @@ docker build -t stremiosync .
 
 ## Documentation
 
-- [Server setup](docs/server-setup.md): deployment and TLS examples
+- [Server setup](docs/server-setup.md): running it, configuration, keeping rooms through restarts, and TLS examples
 - [Protocol](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md) and [how it works](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/how-it-works.md), in the plugin's repository
 
 ## Contributing

@@ -2,9 +2,7 @@
 
 The StremioSync server is StremioSync's lightweight, low-complexity option for hosting rooms yourself: a single small container, no storage needed, no configuration beyond an optional password. It runs the rooms itself and is **not end-to-end encrypted**: TLS protects traffic up to your front end, but the server sees names, titles and play/pause in its rooms (never stream links: those, and the debrid keys in them, stay in each member's Stremio). [SECURITY.md](../SECURITY.md) lists what it sees and keeps. Run it only where you trust whoever operates it. If you need end-to-end encryption, use Nostr rooms instead (public relays or your own); see the [plugin's README](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
 
-The server serves **plain HTTP + WebSocket on port 47801** (`/ws` for the plugin, `/health` for checks) and nothing else. TLS, reverse proxying, port forwarding and DNS are up to you.
-
-The one requirement from the client side: Stremio Enhanced runs on `https://web.stremio.com`, so Chromium only lets the plugin connect with **`wss://` and a certificate it trusts**. Plain `ws://` works only for `127.0.0.1`, and self-signed certificates are rejected without a prompt. Viewers enter the HTTPS address of whatever sits in front of the server.
+The server serves **plain HTTP + WebSocket on port 47801** (`/ws` for the plugin, `/health` for checks) and nothing else. TLS, reverse proxying, port forwarding and DNS are up to you; see [TLS in front](#tls-in-front).
 
 ## Running it
 
@@ -17,20 +15,50 @@ docker build -t stremiosync .
 docker run -d --name stremiosync --restart unless-stopped -p 47801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
 ```
 
-**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. With [Keel](https://keel.sh) installed, `--set autoUpdate.keel=true` keeps the server on the newest 1.x image (checked every 5 minutes; `autoUpdate.schedule` changes that). Each update restarts the server; with auto-update on, the chart also turns on `roomSnapshot` (a small volume where the rooms are saved on shutdown and loaded on start), so viewers are back in their rooms a moment later. `roomSnapshot.enabled=false` turns that off, `true` turns it on without auto-update.
+**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. For updates without you, see [automatic updates](#automatic-updates).
+
+It runs as a single instance: rooms are in memory, so a restart ends them unless [snapshots](#keeping-rooms-through-restarts) are on.
+
+## Automatic updates
+
+With [Keel](https://keel.sh) in the cluster, `--set autoUpdate.keel=true` lets Keel update the server on its own: it checks for a new image every 5 minutes (`autoUpdate.schedule`) and moves to the newest 1.x release.
+
+- **Not to 2.0:** a new major version is where the room protocol may change, and a server on a newer protocol refuses plugins on the old one. An automatic move to 2.0 would put every viewer out of their room with "update the plugin". Make that update yourself, once your viewers have the matching plugin. `autoUpdate.policy=patch` limits updates to 1.0.x; `major` follows every release, 2.0 included, if you accept that.
+- **Rooms survive the update:** with auto-updates on, the chart also turns on `roomSnapshot`, a small volume (`roomSnapshot.size`, 128 Mi) where the rooms are [saved on shutdown and loaded on start](#keeping-rooms-through-restarts), so viewers are back in their room a moment after each update. It needs a default StorageClass (or `roomSnapshot.storageClass`). `roomSnapshot.enabled=false` turns it off; `true` turns it on without auto-updates.
+- **The chart itself:** Keel updates the image only. A new chart version is still a `helm upgrade`; set `image.tag` to the version you upgrade to, or leave it empty to follow the chart.
+
+## Configuration
+
+Set with environment variables or the matching flags (`stremiosync-server --help`). In the Helm chart: `password`, `origins`, `limits.*` and `roomSnapshot.*` (see its `values.yaml`).
+
+| Environment variable | Flag | Default | Description |
+|---|---|---|---|
+| `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
+| `STREMIOSYNC_PASSWORD` | `--password` | empty | Server password; recommended whenever the server is reachable from the internet |
+| `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
+| `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
+| `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
+| `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |
+| `STREMIOSYNC_STATE_FILE` | `--state-file` | empty (off) | Save the rooms here on shutdown and load them on start; see [below](#keeping-rooms-through-restarts). The image has a `/data` folder for it: mount a volume there and use `/data/rooms.snap` |
+
+By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60). Fixed limits: 64 KiB per message and 256 connections waiting to join. After 20 wrong passwords (one more allowed every 3 s), password checks pause for everyone for a moment, which makes guessing a password online impractical.
 
 ## Keeping rooms through restarts
 
 The server keeps everything in memory, which is what keeps it fast, and nothing is stored. A restart or update would end every room, so the server can hand its rooms to the next start instead: with `STREMIOSYNC_STATE_FILE` set (or the chart's `roomSnapshot`), it saves them on shutdown, tells the viewers it's restarting, and the next start loads them. Viewers keep playing meanwhile and are back in the same room, with the same host, a moment after the server is up.
 
-The snapshot only bridges one restart. It's written only when someone is connected, read once on start, and deleted as soon as it's loaded. One that can't be used (older than 5 minutes, damaged, or from another release) is dropped with a line in the log, and its viewers see their room closed, as after a restart without snapshots. A restored room nobody returns to within a minute closes quietly.
+The snapshot only bridges one restart. It's written only when someone is connected, read once on start, and deleted as soon as it's loaded. It's small: about 30 bytes per viewer, so about 7 MB at the default limits. One that can't be used (older than 5 minutes, damaged, or from another release) is dropped with a line in the log, and its viewers see their room closed, as after a restart without snapshots. A restored room nobody returns to within a minute closes quietly.
 
 > [!WARNING]
 > Saving and loading take time in proportion to the viewers on the server, and viewers wait through both. Measured with every name and title at its longest: about 0.5 s at the default limits (10,000 rooms × 24 people = 240,000 viewers), 2 s at a million, and about 7 s at three million. If you raise the limits for a larger public server, snapshots slow restarts down more and more, and past about 2 million viewers the save may not finish before Docker (10 s) or Kubernetes (30 s by default) stops the container. Leave snapshots off for a server that large.
 
-## Putting TLS in front: examples
+## TLS in front
 
-Forward everything (including WebSocket upgrades) to `http://<server>:47801`.
+```
+ Stremio Enhanced + plugin ══ wss:// ══ your TLS (reverse proxy, tunnel, …) ── http://server:47801
+```
+
+Stremio Enhanced runs on `https://web.stremio.com`, so Chromium only lets the plugin connect with **`wss://` and a certificate it trusts**. Plain `ws://` works only for `127.0.0.1`, and self-signed certificates are rejected without a prompt. Terminate TLS for the address your viewers will use and forward everything, including WebSocket upgrades, to `http://<server>:47801`. Viewers enter that HTTPS address.
 
 **Caddy (domain):**
 ```
