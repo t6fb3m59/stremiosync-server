@@ -6,18 +6,41 @@ The server serves **plain HTTP + WebSocket** (`/ws` for the plugin, `/health` fo
 
 ## Running it
 
-**Docker Compose:** `docker compose up -d --build` publishes port `30801` on this machine only (`127.0.0.1`), for a reverse proxy on the same machine; drop `127.0.0.1:` in `docker-compose.yml` if your proxy runs elsewhere. Set `STREMIOSYNC_PASSWORD` there too.
+**Docker Compose:**
+
+```sh
+docker compose up -d --build
+```
+
+That publishes port 30801 on this machine only (`127.0.0.1`), for a reverse proxy on the same machine; drop `127.0.0.1:` in `docker-compose.yml` if your proxy runs elsewhere. Set `STREMIOSYNC_PASSWORD` there too.
 
 **Plain Docker:**
 
 ```sh
 docker build -t stremiosync .
-docker run -d --name stremiosync --restart unless-stopped -p 127.0.0.1:30801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
+docker run -d --name stremiosync --restart unless-stopped \
+  -p 127.0.0.1:30801:47801 -e STREMIOSYNC_PASSWORD=change-me stremiosync
 ```
 
 As with Compose, `127.0.0.1:` keeps the plain HTTP port to this machine; drop it if your proxy runs elsewhere.
 
-**Kubernetes:** `helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me`. The Service type is `ClusterIP` by default (`service.type=NodePort` or `LoadBalancer` to expose it), and the chart can add an Ingress (below). For a reverse proxy outside the cluster, a fixed node port is simplest: `--set service.type=NodePort --set service.nodePort=30801` (any free port from 30000 to 32767), then point the proxy at `http://<node-ip>:30801` (the node's address, even when the proxy runs on that node). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. For updates without you, see [automatic updates](#automatic-updates).
+**Kubernetes (Helm):**
+
+```sh
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
+  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801
+```
+
+That publishes the server on port 30801 of every node: point your reverse proxy at `http://<node-ip>:30801` (the node's address, even when the proxy runs on that node). Without the two `service` settings the Service stays `ClusterIP`, reachable only inside the cluster, for an Ingress (below). It runs one replica (rooms are in memory; `Recreate` strategy), as UID 65532, with a read-only root filesystem and all capabilities dropped. Probes use `GET /health`. For updates without you, see [automatic updates](#automatic-updates).
+
+To remove it:
+
+```sh
+helm uninstall sync -n stremiosync        # the server, its Service and the room snapshot volume
+kubectl delete namespace stremiosync      # anything else you created there, such as a password Secret
+```
+
+If your StorageClass keeps volumes (`Retain`), the snapshot's disk stays behind as a `Released` volume in `kubectl get pv`; delete it with `kubectl delete pv <name>`.
 
 It runs as a single instance: rooms are in memory, so a restart ends them unless [snapshots](#keeping-rooms-through-restarts) are on.
 
@@ -56,21 +79,23 @@ The snapshot only bridges one restart. It's written only when someone is connect
 
 ## TLS in front
 
-```
+```text
  Stremio Enhanced + plugin ══ wss:// ══ your TLS (reverse proxy, tunnel, …) ── http://server:30801
 ```
 
 Stremio Enhanced runs on `https://web.stremio.com`, so Chromium only lets the plugin connect with **`wss://` and a certificate it trusts**. Plain `ws://` works only for `127.0.0.1`, and self-signed certificates are rejected without a prompt. Terminate TLS for the address your viewers will use and forward everything, including WebSocket upgrades, to port 30801: `127.0.0.1:30801` with Docker on the same machine, `<node-ip>:30801` with Kubernetes. Viewers enter that HTTPS address.
 
 **Caddy (domain):**
-```
+
+```caddyfile
 watch.example.org {
 	reverse_proxy 127.0.0.1:30801
 }
 ```
 
 **Caddy (bare public IP):** Let's Encrypt issues 6-day certificates for public IPs (since January 2026, `shortlived` profile only); Caddy renews them. LAN IPs can't get one.
-```
+
+```caddyfile
 203.0.113.7 {
 	tls {
 		issuer acme {
@@ -82,6 +107,7 @@ watch.example.org {
 ```
 
 **nginx:** HTTPS only, modern TLS, per-address limits, and nothing passed on that the server doesn't need.
+
 ```nginx
 # in the http {} block: per-address limits
 limit_conn_zone $binary_remote_addr zone=ss_conn:10m;
@@ -130,10 +156,12 @@ server {
 **Tailscale (no open ports):** `tailscale serve --bg 30801` on the server, then viewers on your tailnet use `yourbox.your-tailnet.ts.net`.
 
 **Kubernetes:** point your existing Ingress / Gateway / LoadBalancer TLS at the Service port 47801 (WebSocket support on, with long idle timeouts), or turn on the chart's Ingress. With ingress-nginx it comes with the settings above (hour-long timeouts, HTTPS redirect, per-address limits, a 64 KB body cap; `ingress.nginxDefaults=false` for other controllers):
+
 ```sh
-helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync --set password.value=change-me \
-  --set ingress.enabled=true --set 'ingress.hosts[0].host=watch.example.org' \
-  --set 'ingress.tls[0].secretName=watch-tls' --set 'ingress.tls[0].hosts[0]=watch.example.org'
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
+  --set password.value=change-me --set ingress.enabled=true \
+  --set 'ingress.hosts[0].host=watch.example.org' \
+  --set 'ingress.tls[0].secretName=stremiosync-tls' --set 'ingress.tls[0].hosts[0]=watch.example.org'
 ```
 
 Viewers then enter the HTTPS address (`watch.example.org`, `203.0.113.7`, or `host:port` when it isn't 443).

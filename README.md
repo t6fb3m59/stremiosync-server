@@ -36,7 +36,8 @@ The published image is `docker.io/logicalkarma/stremiosync`.
 **Kubernetes (Helm):**
 
 ```sh
-helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n media --create-namespace --set password.value=change-me
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
+  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801
 ```
 
 Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
@@ -44,13 +45,14 @@ Add `--version 1.0.0` to pin a release; `deploy/helm/stremiosync` installs the c
 **Kubernetes with automatic updates** (needs [Keel](https://keel.sh)):
 
 ```sh
-helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n media --create-namespace \
-  --set password.value=change-me --set autoUpdate.keel=true
+helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --create-namespace \
+  --set password.value=change-me --set service.type=NodePort --set service.nodePort=30801 \
+  --set autoUpdate.keel=true
 ```
 
 It follows every new release and keeps viewers in their rooms through each update; see [automatic updates](docs/server-setup.md#automatic-updates) to choose which releases.
 
-The chart exposes the HTTP port through a Service (`ClusterIP` by default, or `NodePort`/`LoadBalancer`) and can add an Ingress.
+Both publish the server on port 30801 of your nodes, for your reverse proxy. The chart can also use an Ingress instead; see the [setup guide](docs/server-setup.md).
 
 ## Next steps
 

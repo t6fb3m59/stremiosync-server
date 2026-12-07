@@ -49,13 +49,13 @@ ingress:
   limitRps: 10                # new requests per second per client address
   annotations: {}             # e.g. cert-manager.io/cluster-issuer: letsencrypt
   hosts:
-    - host: sync.example.com
+    - host: watch.example.org
       paths:
         - path: /
           pathType: Prefix
   tls: []
   #  - secretName: stremiosync-tls
-  #    hosts: [sync.example.com]
+  #    hosts: [watch.example.org]
 
 # Extra browser origins allowed besides Stremio's own (comma-separated).
 origins: ""
