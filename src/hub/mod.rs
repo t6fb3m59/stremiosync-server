@@ -18,8 +18,8 @@ use tracing::info;
 use crate::auth::{self, Verifier};
 pub use crate::clock::now_ms;
 use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
+use room::{FINISHED_S, Member, Room};
 pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, Media, Mode, PauseWhen, PlayState};
-use room::{Member, Room};
 
 pub const PROTO_VERSION: u32 = 1;
 
@@ -753,7 +753,13 @@ impl Hub {
                 {
                     m.delay = Some(d);
                 }
-                m.drift = (st_msg.in_player && !m.key.is_empty() && m.key == room.media.key && st_msg.pos.is_finite())
+                // at the end of their title a player may report 0: finished isn't behind
+                let finished = m.dur > 0.0 && room.state.expected(at) >= m.dur - FINISHED_S;
+                m.drift = (st_msg.in_player
+                    && !m.key.is_empty()
+                    && m.key == room.media.key
+                    && st_msg.pos.is_finite()
+                    && !finished)
                     .then(|| clamp_pos(st_msg.pos) - room.state.expected(at));
                 m.drift_seq = room.state.seq;
                 let watching = m.in_player && !m.key.is_empty() && m.key == room.media.key;

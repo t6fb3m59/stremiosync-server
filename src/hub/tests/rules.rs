@@ -435,6 +435,25 @@ fn max_time_difference_waits_for_someone_behind() {
 }
 
 #[test]
+fn a_player_reporting_0_at_the_end_of_the_title_is_not_behind() {
+    let (hub, host, guest, mut rg) = diff_room();
+    // both players know the title is 40 s long
+    for who in [&host, &guest] {
+        send(
+            &hub,
+            who,
+            r#"{"t":"status","key":"tt1","inPlayer":true,"pos":15,"at":6000,"dur":40}"#,
+            6000,
+        );
+    }
+    drain(&mut rg);
+    // past the end, their player says 0 (Stremio's mpv does): finished, not 40 s behind
+    status_at(&hub, &host, 0.0, false, None, 45_000);
+    status_at(&hub, &guest, 0.0, false, None, 45_000);
+    assert!(no_state(&drain(&mut rg)), "waited for someone who finished the title");
+}
+
+#[test]
 fn max_time_difference_not_right_after_a_change_and_off() {
     let (hub, host, guest, mut rg) = diff_room();
     send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
