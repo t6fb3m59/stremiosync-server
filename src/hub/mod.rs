@@ -22,7 +22,7 @@ use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
 use room::{FINISHED_S, Member, Room};
 pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, Media, Mode, PauseWhen, PlayState};
 
-pub const PROTO_VERSION: u32 = 1;
+pub const PROTO_VERSION: u32 = 2;
 
 /// Server limits; 0 means no limit.
 #[derive(Clone, Copy, Debug)]
@@ -282,7 +282,7 @@ fn random_secret() -> String {
 /// A proof's bytes and the client's nonce, if well-formed for this connection.
 fn proof<'a>(a: Option<&'a msg::HelloAuth>, server_nonce: &str) -> Option<(Vec<u8>, &'a str)> {
     let a = a?;
-    if server_nonce.is_empty() || !(8..=64).contains(&a.nonce.len()) {
+    if server_nonce.is_empty() || !(8..=64).contains(&a.nonce.len()) || !auth::nonce_ok(&a.nonce) {
         return None;
     }
     Some((auth::decode(&a.proof)?, a.nonce.as_str()))
@@ -487,7 +487,7 @@ impl Hub {
                 return Err(JoinError::Busy);
             }
             let sig = proof(hello.auth.as_ref(), &hello.server_nonce)
-                .and_then(|(p, cn)| v.check(&auth::auth_message(&hello.server_nonce, cn), &p));
+                .and_then(|(p, cn)| v.check(cn, &hello.server_nonce, &p));
             let Some(sig) = sig else {
                 if !returning {
                     g.spend(hello.client);
@@ -500,7 +500,7 @@ impl Hub {
         let conn = st.next_conn;
 
         let (code, room_sig) = if hello.create {
-            // made by the client from a code it keeps; an older client sends none
+            // made by the client from a code it keeps
             let keys = hello.room_keys.as_ref().ok_or(JoinError::Version)?;
             let key = |s: &str| auth::decode(s).and_then(|b| auth::Key::try_from(b.as_slice()).ok());
             let (Some(t), Some(stored), Some(server)) = (key(&keys.tag), key(&keys.stored), key(&keys.server)) else {
@@ -548,12 +548,8 @@ impl Hub {
                 .get(tag)
                 .zip(proof(hello.room_auth.as_ref(), &hello.server_nonce))
                 .and_then(|(r, (p, cn))| {
-                    auth::verify(
-                        &r.stored_key,
-                        &r.server_key,
-                        &auth::room_message(&hello.server_nonce, cn),
-                        &p,
-                    )
+                    let am = auth::room_auth_message(&auth::decode(tag)?, cn, &hello.server_nonce);
+                    auth::verify(&r.stored_key, &r.server_key, &am, &p)
                 });
             let Some(sig) = sig else {
                 if !returning {

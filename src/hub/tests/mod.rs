@@ -69,7 +69,7 @@ pub fn hello(json: &str) -> Hello {
 /// A proof of `code` on the connection with this nonce.
 pub fn room_proof(code: &str, server_nonce: &str, client_nonce: &str) -> HelloAuth {
     let s = auth::room_secrets(code);
-    let am = auth::room_message(server_nonce, client_nonce);
+    let am = auth::room_auth_message(&s.tag, client_nonce, server_nonce);
     HelloAuth {
         nonce: client_nonce.into(),
         proof: auth::encode(&auth::client_proof(&s.client_key, &am)),
@@ -120,13 +120,13 @@ pub fn watching_room(rule: &str) -> (Hub, Session, Session, mpsc::Receiver<Utf8B
     let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":1,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
+        &format!(r#"{{"t":"hello","v":2,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
         0,
     );
     let (guest, rg) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":1,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+            r#"{{"t":"hello","v":2,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
             host.code
         ),
         0,

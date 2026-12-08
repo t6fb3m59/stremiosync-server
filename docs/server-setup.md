@@ -71,7 +71,7 @@ Set it as `STREMIOSYNC_PASSWORD`:
 - **Plain Docker:** add `-e STREMIOSYNC_PASSWORD='your password'` to `docker run`.
 - **Kubernetes (Helm):** `--set password.value='your password'` (the chart keeps it in a Secret), or your own Secret with `--set password.existingSecret=<name>`.
 
-Viewers enter it in Stremio Enhanced under Settings → Plugins → StremioSync → **Servers**, next to your server, and the plugin checks it with the server straight away. The password never goes over the network: the plugin and the server prove to each other that they know it (SCRAM-SHA-256, the standard login scheme PostgreSQL uses too; details in the [protocol](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md#server-passwords)). To change it, set the new one and restart the server; viewers enter the new one once.
+Viewers enter it in Stremio Enhanced under Settings → Plugins → StremioSync → **Servers**, next to your server, and the plugin checks it with the server straight away. The password never goes over the network: the plugin and the server prove to each other that they know it (SCRAM-SHA-256, the standard login scheme PostgreSQL uses too; details in the [protocol](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md#server-passwords)). To change it, set the new one and restart the server; viewers enter the new one once. Pick a long random one: someone who records a login could try to guess a short one offline. A password with control characters or other characters SASLprep doesn't allow stops the server at start, with a message saying which.
 
 ## Configuration
 

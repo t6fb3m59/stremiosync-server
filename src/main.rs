@@ -121,7 +121,16 @@ async fn main() -> ExitCode {
         }
     };
 
-    let password = (!cli.password.is_empty()).then(|| Verifier::generate(&cli.password));
+    let password = match (!cli.password.is_empty())
+        .then(|| Verifier::generate(&cli.password))
+        .transpose()
+    {
+        Ok(p) => p,
+        Err(e) => {
+            error!("STREMIOSYNC_PASSWORD: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let listener = match bind(&cli.listen).await {
         Ok(l) => l,

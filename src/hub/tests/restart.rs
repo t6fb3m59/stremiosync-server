@@ -2,13 +2,13 @@
 //! Saving the rooms on shutdown and loading them in a new server.
 
 use super::*;
-use crate::hub::{JoinError, RESTORE_GRACE_MS, SNAPSHOT_MAX_AGE_MS};
+use crate::hub::{JoinError, PROTO_VERSION, RESTORE_GRACE_MS, SNAPSHOT_MAX_AGE_MS};
 
 #[test]
 fn nothing_saved_when_nobody_is_connected() {
     let hub = Hub::new(None);
     assert!(hub.snapshot(0).is_none());
-    let (s, _) = join(&hub, r#"{"t":"hello","v":1,"create":true}"#, 0);
+    let (s, _) = join(&hub, r#"{"t":"hello","v":2,"create":true}"#, 0);
     hub.disconnected(&s, 10);
     assert!(hub.snapshot(20).is_none());
 }
@@ -26,7 +26,7 @@ fn a_restarted_server_takes_everyone_back_into_their_room() {
     let g = new
         .join(
             &hello(&format!(
-                r#"{{"t":"hello","v":1,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+                r#"{{"t":"hello","v":2,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
                 host.code
             )),
             o,
@@ -58,7 +58,7 @@ fn restored_slots_expire_after_the_grace() {
     new.restore(&old.snapshot(5_000).unwrap(), 6_000).unwrap();
     join(
         &new,
-        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"hhhhhhhh"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"hhhhhhhh"}}"#, host.code),
         7_000,
     );
     new.tick(6_000 + RESTORE_GRACE_MS + 1);
@@ -75,7 +75,7 @@ fn someone_who_never_comes_back_leaves_quietly() {
     new.restore(&old.snapshot(5_000).unwrap(), 6_000).unwrap();
     let (h, mut rh) = join(
         &new,
-        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"hhhhhhhh"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"hhhhhhhh"}}"#, host.code),
         7_000,
     );
     // the host reports in every second, as players do
@@ -97,19 +97,19 @@ fn someone_who_never_comes_back_leaves_quietly() {
 #[test]
 fn a_room_nobody_comes_back_to_closes_quietly() {
     let (old, host, _, _) = watching_room("anyone");
-    let (other, _) = join(&old, r#"{"t":"hello","v":1,"create":true,"id":"oooooooo"}"#, 0);
+    let (other, _) = join(&old, r#"{"t":"hello","v":2,"create":true,"id":"oooooooo"}"#, 0);
     let new = Hub::new(None);
     assert_eq!(new.restore(&old.snapshot(5_000).unwrap(), 6_000), Ok(2));
     // only the second room's member comes back
     join(
         &new,
-        &format!(r#"{{"t":"hello","v":1,"room":"{}","id":"oooooooo"}}"#, other.code),
+        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"oooooooo"}}"#, other.code),
         7_000,
     );
     new.tick(6_000 + RESTORE_GRACE_MS + 1);
     assert_eq!(new.room_count(), 1, "closed at once, not after the usual 10 minutes");
     let (o, _r) = Outlet::new();
-    let back_late = format!(r#"{{"t":"hello","v":1,"room":"{}","id":"hhhhhhhh"}}"#, host.code);
+    let back_late = format!(r#"{{"t":"hello","v":2,"room":"{}","id":"hhhhhhhh"}}"#, host.code);
     assert_eq!(
         new.join(&hello(&back_late), o, 6_000 + RESTORE_GRACE_MS + 2)
             .unwrap_err(),
@@ -129,7 +129,7 @@ fn stale_or_foreign_snapshots_are_refused() {
     other[5] = 99; // another format version
     assert!(new.restore(&other, 5_000).is_err());
     let mut other = bytes.clone();
-    other[6] = 2; // rooms from another protocol version
+    other[6] = PROTO_VERSION as u8 + 1; // rooms from another protocol version
     assert!(new.restore(&other, 5_000).unwrap_err().contains("protocol"));
     assert!(new.restore(&bytes[..bytes.len() / 2], 5_000).is_err(), "cut short");
     assert_eq!(new.room_count(), 0);

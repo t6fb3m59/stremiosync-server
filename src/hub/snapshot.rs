@@ -57,8 +57,6 @@ pub(super) struct SRoom<'a> {
 struct SHold {
     waiting: Vec<Id>,
     since: i64,
-    /// Unused; kept so saved rooms still load.
-    grace_until: i64,
     catchup: bool,
 }
 
@@ -157,7 +155,6 @@ fn save_room(r: &Room) -> SRoom<'_> {
         hold: r.hold.as_ref().map(|h| SHold {
             waiting: h.waiting.iter().map(|w| id(w)).collect(),
             since: h.since,
-            grace_until: 0,
             catchup: h.catchup,
         }),
         paused: r.state.paused,
