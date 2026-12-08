@@ -600,6 +600,7 @@ impl Hub {
                         dur: 0.0,
                         ready_seq: -1,
                         picking: false,
+                        cant: false,
                         delay: None,
                     },
                 );
@@ -743,6 +744,7 @@ impl Hub {
                 m.key = clamp_str(&st_msg.key, MAX_KEY_BYTES);
                 m.in_player = st_msg.in_player;
                 m.picking = st_msg.pick && !st_msg.in_player;
+                m.cant = st_msg.cant;
                 m.paused = st_msg.paused;
                 m.buf = st_msg.buf;
                 if let Some(d) = st_msg
@@ -765,7 +767,7 @@ impl Hub {
                 if arrived && !ready_now && !room.state.paused {
                     m.drift_seq = -1; // just opened the title mid-play: not loaded here, whatever the player says yet
                 }
-                let (dur, eligible, ready_seq) = (m.dur, m.picking || watching, m.ready_seq);
+                let (dur, eligible, ready_seq) = (m.dur, (m.picking || watching) && !m.cant, m.ready_seq);
                 if dropped {
                     room.dropout(&s.id, &who, now, now, dur);
                 }

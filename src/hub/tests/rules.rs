@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::hub::room::FOLLOW_GRACE_MS;
 use crate::hub::{HOLD_MAX_MS, OFFLINE_MS};
 
 // ---------------------------------------------------------------- pause when someone drops out
@@ -330,6 +331,51 @@ fn waiting_for_someone_picking_a_source() {
         &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
         later + 500,
     );
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+}
+
+#[test]
+fn someone_who_cant_open_the_new_title_is_not_waited_for() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":2000}"#,
+        2000,
+    );
+    let msgs = drain(&mut rg);
+    let seq = last_of(&msgs, "state")["state"]["seq"].as_i64().unwrap();
+    assert_eq!(last_room(&msgs)["waiting"].as_array().unwrap().len(), 2);
+    send(
+        &hub,
+        &host,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
+        2500,
+    );
+    // none of the guest's add-ons knows tt2: they stay on what they were watching and say so
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"cant":true}"#,
+        2600,
+    );
+    hub.tick(2700);
+    let room = last_room(&drain(&mut rg));
+    assert_eq!(room["waiting"].as_array().unwrap().len(), 0);
+    let me = room["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == guest.id)
+        .unwrap()
+        .clone();
+    assert_eq!(me["cant"], true);
+    // the room starts once the new title's short grace is over, not after the usual wait
+    for who in [&host, &guest] {
+        send(&hub, who, r#"{"t":"ping"}"#, 2000 + FOLLOW_GRACE_MS + 100);
+    }
+    hub.tick(2000 + FOLLOW_GRACE_MS + 100);
     assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
 }
 

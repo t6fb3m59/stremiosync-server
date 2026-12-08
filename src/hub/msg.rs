@@ -92,6 +92,8 @@ pub struct Status {
     /// The state `seq` the player is loaded and in place for.
     pub rdy: Option<i64>,
     pub pick: bool,
+    /// Can't open the room's title (none of their add-ons knows it): not waited for.
+    pub cant: bool,
     pub c: Option<f64>,
     /// One-way delay estimate in ms.
     pub d: Option<f64>,
@@ -189,6 +191,7 @@ pub struct MemberView {
     pub host: bool,
     pub in_player: bool,
     pub pick: bool,
+    pub cant: bool,
     pub paused: bool,
     pub buf: bool,
     /// On the room's title.

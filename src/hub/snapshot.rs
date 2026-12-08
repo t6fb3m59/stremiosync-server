@@ -256,6 +256,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     dur: m.dur,
                     ready_seq: m.ready_seq,
                     picking: m.picking,
+                    cant: false,
                     delay: m.delay,
                 };
                 (id, member)

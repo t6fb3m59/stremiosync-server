@@ -131,6 +131,8 @@ pub(crate) struct Member {
     pub ready_seq: i64,
     /// On the title page, picking a source.
     pub picking: bool,
+    /// Can't open the room's title: never waited for.
+    pub cant: bool,
     /// Reported one-way delay (ms).
     pub delay: Option<f64>,
 }
@@ -234,6 +236,7 @@ impl Room {
                     host: m.id == self.host,
                     in_player: m.in_player,
                     pick: m.picking,
+                    cant: m.cant,
                     paused: m.paused,
                     buf: m.buf,
                     same: !m.key.is_empty() && m.key == self.media.key,
@@ -391,7 +394,7 @@ impl Room {
             .members
             .values()
             // a new title waits for everyone in a player; otherwise those watching. Pickers too.
-            .filter(|m| m.picking || if fresh { m.in_player } else { m.watching })
+            .filter(|m| (m.picking || if fresh { m.in_player } else { m.watching }) && !m.cant)
             // a play where the room already was doesn't wait for those loaded there
             .filter(|m| !(same_spot && (m.ready_seq == old.seq || m.loaded_at_spot(self.moved_seq))))
             .map(|m| (m.order, m.id.clone()))
@@ -437,7 +440,7 @@ impl Room {
         h.waiting.retain(|id| {
             members
                 .get(id)
-                .is_some_and(|m| (m.in_player || m.picking) && m.ready_seq != seq)
+                .is_some_and(|m| (m.in_player || m.picking) && !m.cant && m.ready_seq != seq)
         });
         if h.waiting.len() != before {
             self.dirty = true;
