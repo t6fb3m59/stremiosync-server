@@ -377,6 +377,7 @@ async fn create_join_and_sync() {
     send(&mut guest, json!({"t":"pause","pos":50})).await;
     let st = expect_state(&mut host, "pause").await;
     assert_eq!(st["by"], "Guest");
+    assert_eq!(st["byId"], gw["you"], "names aren't unique, so the id says who");
     assert_eq!(st["state"]["seq"], 2);
 }
 

@@ -293,13 +293,14 @@ impl Room {
     }
 
     /// The play state to everyone, with the view if it changed too.
-    pub fn broadcast_state(&mut self, action: &str, by: &str, now: i64) {
+    pub fn broadcast_state(&mut self, action: &str, (by, by_id): (&str, &str), now: i64) {
         let view = self.take_view_update();
         let waiting = self.hold.as_ref().map(|h| h.waiting.clone());
         let msg = ServerMsg::State {
             state: &self.state,
             action,
             by,
+            by_id,
             srv: now,
             waiting: waiting.as_deref(),
             room: view.as_ref(),
@@ -315,6 +316,7 @@ impl Room {
             state: &self.state,
             action,
             by: "",
+            by_id: "",
             srv: now,
             waiting: waiting.as_deref(),
             room: Some(&view),
@@ -366,7 +368,7 @@ impl Room {
         self.state.at = now;
         self.state.seq += 1;
         info!("room {}: a member dropped out, paused", short(&self.code));
-        self.broadcast_state("away", name, now);
+        self.broadcast_state("away", (name, id), now);
     }
 
     /// After a change from `old`: a jump makes everyone's last status stale for "loaded here".
@@ -425,7 +427,7 @@ impl Room {
         self.state.at = now + self.start_lead();
         self.state.seq += 1;
         self.dirty = true;
-        self.broadcast_state("resume", "", now);
+        self.broadcast_state("resume", ("", ""), now);
     }
 
     /// Drops whoever has loaded or left, and releases once nobody is left or time is up.
@@ -494,7 +496,7 @@ impl Room {
         });
         self.dirty = true;
         info!("room {}: waiting for a member to catch up", short(&self.code));
-        self.broadcast_state("catchup", name, now);
+        self.broadcast_state("catchup", (name, id), now);
     }
 
     /// During a wait, a latecomer (picking a source, or arriving unloaded) is waited for too.
@@ -512,14 +514,14 @@ impl Room {
     }
 
     /// Someone started watching mid-play: with "wait for everyone", wait for them to load.
-    pub fn hold_for_newcomer(&mut self, name: &str, now: i64) {
+    pub fn hold_for_newcomer(&mut self, (name, id): (&str, &str), now: i64) {
         if !self.wait || self.state.paused || self.hold.is_some() {
             return;
         }
         let old = self.state;
         self.state.seq += 1;
         if self.begin_hold(&old, false, now) {
-            self.broadcast_state("wait", name, now);
+            self.broadcast_state("wait", (name, id), now);
         } else {
             self.state = old;
         }

@@ -656,7 +656,7 @@ impl Hub {
             ClientMsg::Play(p) => playback(room, "play", p, &s.id, &who, now),
             ClientMsg::Pause(p) => playback(room, "pause", p, &s.id, &who, now),
             ClientMsg::Seek(p) => playback(room, "seek", p, &s.id, &who, now),
-            ClientMsg::Rate(p) => set_rate(room, p, &who, now),
+            ClientMsg::Rate(p) => set_rate(room, p, &s.id, &who, now),
             // "Start now" during a wait
             ClientMsg::Go(_) => {
                 if can_control && room.hold.is_some() {
@@ -711,7 +711,7 @@ impl Hub {
                     }
                     room.begin_hold(&old, true, now);
                     room.dirty = true;
-                    room.broadcast_state("media", &who, now);
+                    room.broadcast_state("media", (&who, &s.id), now);
                     return;
                 }
                 if is_host && key == room.media.key {
@@ -735,7 +735,7 @@ impl Hub {
                     room.dropout(&s.id, &who, now, now, dur);
                 }
                 if arrived {
-                    room.hold_for_newcomer(&who, now);
+                    room.hold_for_newcomer((&who, &s.id), now);
                 }
                 room.check_hold(now);
                 room.dirty = true;
@@ -780,7 +780,7 @@ impl Hub {
                     room.dropout(&s.id, &who, now, now, dur);
                 }
                 if arrived && !ready_now {
-                    room.hold_for_newcomer(&who, now);
+                    room.hold_for_newcomer((&who, &s.id), now);
                 }
                 room.join_hold(&s.id, eligible, ready_seq);
                 room.check_hold(now);
@@ -958,7 +958,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
     if held || room.hold.is_some() {
         room.dirty = true;
     }
-    room.broadcast_state(t, who, now);
+    room.broadcast_state(t, (who, id), now);
 }
 
 pub const RATE_MIN: f64 = 0.25;
@@ -969,7 +969,7 @@ fn valid_rate(r: f64) -> Option<f64> {
 }
 
 /// A new speed: playing, the room continues from where it was at the old speed.
-fn set_rate(room: &mut Room, p: msg::Playback, who: &str, now: i64) {
+fn set_rate(room: &mut Room, p: msg::Playback, id: &str, who: &str, now: i64) {
     let Some(rate) = valid_rate(p.rate) else { return };
     if room.state.paused {
         room.state.rate = rate;
@@ -981,7 +981,7 @@ fn set_rate(room: &mut Room, p: msg::Playback, who: &str, now: i64) {
         room.state.rate = rate;
     }
     room.state.seq += 1;
-    room.broadcast_state("rate", who, now);
+    room.broadcast_state("rate", (who, id), now);
 }
 
 #[cfg(test)]

@@ -249,6 +249,9 @@ pub enum ServerMsg<'a> {
         state: &'a PlayState,
         action: &'a str,
         by: &'a str,
+        /// Who `by` is, so a client can tell its own changes apart (names aren't unique).
+        #[serde(rename = "byId", skip_serializing_if = "str::is_empty")]
+        by_id: &'a str,
         srv: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
         waiting: Option<&'a [String]>,
