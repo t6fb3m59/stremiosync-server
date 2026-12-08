@@ -40,7 +40,7 @@ helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --cre
   --set service.type=NodePort --set service.nodePort=30801
 ```
 
-Add `--version 1.0.1` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
+Add `--version 1.1.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
 
 **Kubernetes (Helm) with automatic updates** (needs [Keel](https://keel.sh)):
 
