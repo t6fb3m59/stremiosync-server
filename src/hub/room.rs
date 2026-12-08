@@ -14,7 +14,7 @@ use crate::auth::Key;
 /// Leaving this close to the end (seconds) is finishing, not dropping out.
 pub const FINISHED_S: f64 = 10.0;
 /// "Wait for everyone" starts without stragglers after this (ms).
-pub const HOLD_MAX_MS: i64 = 15_000;
+pub const HOLD_MAX_MS: i64 = 30_000;
 /// ... or this, while someone is still picking a source (ms).
 pub const HOLD_PICK_MAX_MS: i64 = 5 * 60_000;
 /// A new title's wait lasts at least this with others in the room (ms), so they can follow first.

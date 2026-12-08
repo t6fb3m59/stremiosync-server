@@ -278,7 +278,7 @@ fn waiting_for_someone_picking_a_source() {
         &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
         2500,
     );
-    // still picking after the usual 15 s: still waited for (both keep reporting)
+    // still picking after the usual 30 s: still waited for (both keep reporting)
     let later = 2000 + HOLD_MAX_MS + 5000;
     send(
         &hub,
