@@ -4,7 +4,7 @@
 use super::*;
 use crate::auth::{self, Verifier};
 use crate::hub::msg::{Hello, HelloAuth};
-use crate::hub::{EMPTY_ROOM_MS, HOST_GRACE_MS, JoinError, Limits, Outlet};
+use crate::hub::{EMPTY_ROOM_MS, HOST_GRACE_MS, Invite, JoinError, Limits, Outlet};
 use serde_json::Value;
 
 const SALT: &[u8] = b"test-salt-123456";
@@ -582,4 +582,38 @@ fn another_protocol_version_is_refused_clearly() {
     let e = hub.join(&old, o, 0).unwrap_err();
     assert_eq!(e, JoinError::Version);
     assert!(e.message().contains("update the plugin"));
+}
+
+#[test]
+fn a_server_with_its_own_invite_text_tells_whoever_joins() {
+    let invite = Invite::new(
+        Some("  Movie night at Sam's:  "),
+        Some("Bring snacks.\n\n   \nNo spoilers.\n"),
+    );
+    assert_eq!(invite.text.as_deref(), Some("Movie night at Sam's:"));
+    assert_eq!(
+        invite.lines,
+        Some(vec!["Bring snacks.".to_string(), "No spoilers.".to_string()])
+    );
+    let (o, mut r) = Outlet::new();
+    Hub::new(None)
+        .with_invite(invite)
+        .join(&hello(r#"{"t":"hello","v":1,"create":true}"#), o, 0)
+        .unwrap();
+    let w = last_of(&drain(&mut r), "welcome");
+    assert_eq!(w["invite"]["text"], "Movie night at Sam's:");
+    assert_eq!(w["invite"]["lines"][1], "No spoilers.");
+    // only blank lines: invites end at the link
+    assert_eq!(Invite::new(None, Some(" \n\n")).lines, Some(vec![]));
+    // nothing set: the plugin's own
+    let (o, mut r) = Outlet::new();
+    Hub::new(None)
+        .join(&hello(r#"{"t":"hello","v":1,"create":true}"#), o, 0)
+        .unwrap();
+    assert!(last_of(&drain(&mut r), "welcome").get("invite").is_none());
+    let long = "x".repeat(300);
+    assert_eq!(
+        Invite::new(Some(&long), None).text.unwrap().chars().count(),
+        Invite::MAX_CHARS
+    );
 }

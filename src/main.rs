@@ -5,8 +5,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use stremiosync_server::{
-    Config, DEFAULT_TRUSTED_PROXIES, Limits, VERSION, Verifier, bind, healthcheck, parse_trusted_proxies, serve,
-    shutdown_signal,
+    Config, DEFAULT_TRUSTED_PROXIES, Invite, Limits, VERSION, Verifier, bind, healthcheck, parse_trusted_proxies,
+    serve, shutdown_signal,
 };
 use tracing::{error, info};
 
@@ -64,6 +64,14 @@ struct Cli {
     /// Save the rooms here on shutdown and load them on start, so viewers stay in their rooms across a restart
     #[arg(long, env = "STREMIOSYNC_STATE_FILE")]
     state_file: Option<PathBuf>,
+
+    /// What invites to this server's rooms start with, instead of the plugin's own. Empty = just the link
+    #[arg(long, env = "STREMIOSYNC_INVITE_TEXT")]
+    invite_text: Option<String>,
+
+    /// Lines invites end with, one picked per room, one per line, instead of the plugin's own. Empty = none
+    #[arg(long, env = "STREMIOSYNC_INVITE_LINES")]
+    invite_lines: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -149,6 +157,7 @@ async fn main() -> ExitCode {
             server_guesses: cli.server_guess_limit,
         },
         state_file: cli.state_file.filter(|p| !p.as_os_str().is_empty()),
+        invite: Invite::new(cli.invite_text.as_deref(), cli.invite_lines.as_deref()),
         trusted_proxies,
         extra_origins: cli
             .origins

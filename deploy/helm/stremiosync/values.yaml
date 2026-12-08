@@ -64,6 +64,11 @@ origins: ""
 # and ranges, or "none"). Empty = the server's default: the usual pod networks.
 trustedProxies: ""
 
+# What invites to this server's rooms say. Leave out (null) to keep the plugin's own.
+invite:
+  text: null   # instead of "Join my Stremio watch party:"; "" = just the link
+  lines: null  # one is picked per room, e.g. ["Bring snacks.", "No spoilers."]; [] = none
+
 # 0 = no limit.
 limits:
   rooms: 10000      # rooms open at once

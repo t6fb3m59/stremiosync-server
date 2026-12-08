@@ -66,6 +66,16 @@ spec:
             - name: STREMIOSYNC_TRUSTED_PROXIES
               value: {{ .Values.trustedProxies | quote }}
             {{- end }}
+            {{- with .Values.invite }}
+            {{- if not (kindIs "invalid" .text) }}
+            - name: STREMIOSYNC_INVITE_TEXT
+              value: {{ .text | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .lines) }}
+            - name: STREMIOSYNC_INVITE_LINES
+              value: {{ join "\n" .lines | quote }}
+            {{- end }}
+            {{- end }}
             - name: STREMIOSYNC_MAX_ROOMS
               value: {{ .Values.limits.rooms | quote }}
             - name: STREMIOSYNC_MAX_MEMBERS

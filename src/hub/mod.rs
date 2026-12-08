@@ -17,6 +17,7 @@ use tracing::info;
 
 use crate::auth::{self, Verifier};
 pub use crate::clock::now_ms;
+pub use msg::Invite;
 use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
 use room::{FINISHED_S, Member, Room};
 pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, Media, Mode, PauseWhen, PlayState};
@@ -165,6 +166,7 @@ struct State {
 
 pub struct Hub {
     limits: Limits,
+    invite: Invite,
     password: Option<Verifier>,
     state: Mutex<State>,
     password_guesses: Mutex<Limiter>,
@@ -364,11 +366,17 @@ impl Hub {
     pub fn with_limits(password: Option<Verifier>, limits: Limits) -> Self {
         Self {
             limits,
+            invite: Invite::default(),
             password,
             state: Mutex::new(State::default()),
             password_guesses: Limiter::new(PASSWORD_LIMIT, limits.server_guesses),
             code_guesses: Limiter::new(CODE_LIMIT, limits.server_guesses),
         }
+    }
+
+    pub fn with_invite(mut self, invite: Invite) -> Self {
+        self.invite = invite;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -626,6 +634,7 @@ impl Hub {
             srv: now,
             server_sig,
             room_sig,
+            invite: self.invite.is_set().then_some(&self.invite),
         }));
         room.dirty = true;
         room.flush_view();

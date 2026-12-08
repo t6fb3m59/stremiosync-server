@@ -75,7 +75,7 @@ Viewers enter it in Stremio Enhanced under Settings → Plugins → StremioSync 
 
 ## Configuration
 
-Set with environment variables or the matching flags (`stremiosync-server --help`). In the Helm chart: `password`, `origins`, `trustedProxies`, `limits.*` and `roomSnapshot.*` (see its `values.yaml`).
+Set with environment variables or the matching flags (`stremiosync-server --help`). In the Helm chart: `password`, `origins`, `trustedProxies`, `invite.*`, `limits.*` and `roomSnapshot.*` (see its `values.yaml`).
 
 | Environment variable | Flag | Default | Description |
 |---|---|---|---|
@@ -83,6 +83,8 @@ Set with environment variables or the matching flags (`stremiosync-server --help
 | `STREMIOSYNC_PASSWORD` | `--password` | empty (open) | Server password; see [Password](#password). Recommended whenever the server is reachable from the internet |
 | `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
 | `STREMIOSYNC_TRUSTED_PROXIES` | `--trusted-proxies` | this machine | Reverse proxies whose `X-Forwarded-For` is believed, so the guess limits are per viewer, not per proxy: addresses and ranges, comma-separated, or `none`. The default covers a proxy on the same machine, in Docker, or a Kubernetes ingress |
+| `STREMIOSYNC_INVITE_TEXT` | `--invite-text` | the plugin's | What invites to this server's rooms start with, instead of "Join my Stremio watch party:". Empty = just the link. At most 100 characters |
+| `STREMIOSYNC_INVITE_LINES` | `--invite-lines` | the plugin's | Lines invites end with, one per line; each room picks one at random. Blank lines are skipped; empty = no line. At most 1,000 lines of 100 characters |
 | `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
 | `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
 | `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |

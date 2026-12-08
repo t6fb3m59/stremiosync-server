@@ -243,6 +243,8 @@ pub enum ServerMsg<'a> {
         /// Proof that the server holds the room's keys.
         #[serde(rename = "roomSig", skip_serializing_if = "Option::is_none")]
         room_sig: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        invite: Option<&'a Invite>,
     },
     /// With the room view when both changed, so they arrive together.
     State {
@@ -268,6 +270,39 @@ pub enum ServerMsg<'a> {
     },
     /// The server is about to restart with its rooms saved: reconnect soon.
     Restart,
+}
+
+/// What this server's invites say; a part left unset keeps the plugin's own.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Invite {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<String>>,
+}
+
+impl Invite {
+    pub const MAX_CHARS: usize = 100;
+    pub const MAX_LINES: usize = 1000;
+
+    /// From the settings as given: blank lines are dropped, long ones cut, an empty list means no line.
+    pub fn new(text: Option<&str>, lines: Option<&str>) -> Self {
+        let cut = |s: &str| s.trim().chars().take(Self::MAX_CHARS).collect::<String>();
+        Self {
+            text: text.map(cut),
+            lines: lines.map(|l| {
+                l.lines()
+                    .map(cut)
+                    .filter(|s| !s.is_empty())
+                    .take(Self::MAX_LINES)
+                    .collect()
+            }),
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.text.is_some() || self.lines.is_some()
+    }
 }
 
 /// What a password proof needs, besides the nonce.

@@ -27,9 +27,9 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 
 pub use auth::Verifier;
-pub use hub::Limits;
 use hub::msg::{ClientMsg, pong};
 use hub::{Hub, Outlet, now_ms};
+pub use hub::{Invite, Limits};
 
 /// Release builds set `STREMIOSYNC_VERSION` from the git tag.
 pub const VERSION: &str = match option_env!("STREMIOSYNC_VERSION") {
@@ -70,6 +70,7 @@ pub struct Config {
     pub extra_origins: Vec<String>,
     /// Connections from these may say who the client is (`X-Forwarded-For`), for the guess limits.
     pub trusted_proxies: Vec<IpNet>,
+    pub invite: Invite,
 }
 
 /// This device only: itself, its Docker networks, and the usual Kubernetes pod networks (k3s and RKE2, Flannel,
@@ -154,7 +155,7 @@ pub async fn serve(
     let mut origins: Vec<String> = DEFAULT_ORIGINS.iter().map(|s| s.to_string()).collect();
     origins.extend(config.extra_origins);
     let app = Arc::new(App {
-        hub: Hub::with_limits(config.password, config.limits),
+        hub: Hub::with_limits(config.password, config.limits).with_invite(config.invite),
         origins,
         pending: AtomicUsize::new(0),
         trusted_proxies: config.trusted_proxies,
