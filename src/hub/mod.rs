@@ -725,6 +725,9 @@ impl Hub {
                 let watching = m.in_player && !m.key.is_empty() && m.key == room.media.key;
                 let (dropped, arrived) = (m.watching && !watching, !m.watching && watching);
                 m.watching = watching;
+                if arrived && !room.state.paused {
+                    m.drift_seq = -1;
+                }
                 let dur = m.dur;
                 if dropped {
                     room.dropout(&s.id, &who, now, now, dur);
@@ -759,6 +762,9 @@ impl Hub {
                 let ready_now = m.ready_seq == room.state.seq;
                 let (dropped, arrived) = (m.watching && !watching, !m.watching && watching);
                 m.watching = watching;
+                if arrived && !ready_now && !room.state.paused {
+                    m.drift_seq = -1; // just opened the title mid-play: not loaded here, whatever the player says yet
+                }
                 let (dur, eligible, ready_seq) = (m.dur, m.picking || watching, m.ready_seq);
                 if dropped {
                     room.dropout(&s.id, &who, now, now, dur);

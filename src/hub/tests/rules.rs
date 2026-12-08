@@ -219,6 +219,35 @@ fn waiting_only_for_who_needs_to_load() {
 }
 
 #[test]
+fn someone_opening_the_title_is_waited_for_even_if_their_first_status_looks_loaded() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    send(&hub, &host, r#"{"t":"pause","pos":12,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64().unwrap();
+    for who in [&host, &guest] {
+        status_at(&hub, who, 12.0, true, Some(seq), 2500);
+    }
+    send(&hub, &host, r#"{"t":"play","pos":12,"at":2600}"#, 2600);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "play");
+    let (late, _) = join(
+        &hub,
+        &format!(
+            r#"{{"t":"hello","v":1,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
+            host.code
+        ),
+        3000,
+    );
+    // a player that hasn't said it's loading yet: at the room's spot, playing, not buffering
+    status_at(&hub, &late, 13.0, false, None, 3000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(
+        (st["action"].as_str(), st["state"]["hold"].as_bool()),
+        (Some("wait"), Some(true))
+    );
+    assert_eq!(st["waiting"], json!([late.id.clone()]));
+}
+
+#[test]
 fn waiting_gives_up_and_follows_new_titles() {
     let (hub, host, _guest, mut rg) = watching_room("anyone");
     send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
