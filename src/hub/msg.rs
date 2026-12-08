@@ -94,6 +94,8 @@ pub struct Status {
     pub pick: bool,
     /// Can't open the room's title (none of their add-ons knows it): not waited for.
     pub cant: bool,
+    /// On their way to the room's titles: a new title waits for them.
+    pub follow: bool,
     pub c: Option<f64>,
     /// One-way delay estimate in ms.
     pub d: Option<f64>,

@@ -4,7 +4,6 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::hub::room::FOLLOW_GRACE_MS;
 use crate::hub::{HOLD_MAX_MS, OFFLINE_MS};
 
 // ---------------------------------------------------------------- pause when someone drops out
@@ -360,8 +359,8 @@ fn someone_who_cant_open_the_new_title_is_not_waited_for() {
         r#"{"t":"status","key":"tt1","inPlayer":true,"cant":true}"#,
         2600,
     );
-    hub.tick(2700);
-    let room = last_room(&drain(&mut rg));
+    let msgs = drain(&mut rg);
+    let room = last_room(&msgs);
     assert_eq!(room["waiting"].as_array().unwrap().len(), 0);
     let me = room["members"]
         .as_array()
@@ -371,11 +370,105 @@ fn someone_who_cant_open_the_new_title_is_not_waited_for() {
         .unwrap()
         .clone();
     assert_eq!(me["cant"], true);
-    // the room starts once the new title's short grace is over, not after the usual wait
-    for who in [&host, &guest] {
-        send(&hub, who, r#"{"t":"ping"}"#, 2000 + FOLLOW_GRACE_MS + 100);
-    }
-    hub.tick(2000 + FOLLOW_GRACE_MS + 100);
+    // nobody else to wait for: the room starts
+    assert_eq!(last_of(&msgs, "state")["action"], "resume");
+}
+
+#[test]
+fn a_new_title_starts_as_soon_as_everyone_has_loaded() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":2000}"#,
+        2000,
+    );
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64().unwrap();
+    let loaded = format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#);
+    send(&hub, &host, &loaded, 2300);
+    assert!(no_state(&drain(&mut rg)));
+    send(&hub, &guest, &loaded, 2600);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["action"], "resume");
+    assert_eq!(st["state"]["at"], 2600 + DEFAULT_LEAD);
+}
+
+#[test]
+fn a_new_title_waits_for_someone_following_from_elsewhere() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    // the guest is browsing, and opens whatever the host plays
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"follow":true}"#,
+        1800,
+    );
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":2000}"#,
+        2000,
+    );
+    let msgs = drain(&mut rg);
+    let seq = last_of(&msgs, "state")["state"]["seq"].as_i64().unwrap();
+    assert_eq!(last_room(&msgs)["waiting"].as_array().unwrap().len(), 2);
+    send(
+        &hub,
+        &host,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
+        2300,
+    );
+    // on the way: the title's page, then loading
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"pick":true,"follow":true}"#,
+        5000,
+    );
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt2","inPlayer":true,"follow":true}"#,
+        8000,
+    );
+    assert!(no_state(&drain(&mut rg)), "started without the guest");
+    send(
+        &hub,
+        &guest,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq},"follow":true}}"#),
+        9000,
+    );
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+}
+
+#[test]
+fn someone_who_stops_following_is_not_waited_for() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"follow":true}"#,
+        1800,
+    );
+    send(
+        &hub,
+        &host,
+        r#"{"t":"media","key":"tt2","pos":0,"paused":false,"at":2000}"#,
+        2000,
+    );
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64().unwrap();
+    send(
+        &hub,
+        &host,
+        &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
+        2300,
+    );
+    assert!(no_state(&drain(&mut rg)));
+    // they turn "Open what the host plays" off
+    send(&hub, &guest, r#"{"t":"status","key":"","inPlayer":false}"#, 3000);
     assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
 }
 

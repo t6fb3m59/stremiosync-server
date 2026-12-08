@@ -601,6 +601,7 @@ impl Hub {
                         ready_seq: -1,
                         picking: false,
                         cant: false,
+                        follow: false,
                         delay: None,
                     },
                 );
@@ -745,6 +746,7 @@ impl Hub {
                 m.in_player = st_msg.in_player;
                 m.picking = st_msg.pick && !st_msg.in_player;
                 m.cant = st_msg.cant;
+                m.follow = st_msg.follow;
                 m.paused = st_msg.paused;
                 m.buf = st_msg.buf;
                 if let Some(d) = st_msg

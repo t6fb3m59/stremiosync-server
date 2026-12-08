@@ -17,8 +17,6 @@ pub const FINISHED_S: f64 = 10.0;
 pub const HOLD_MAX_MS: i64 = 30_000;
 /// ... or this, while someone is still picking a source (ms).
 pub const HOLD_PICK_MAX_MS: i64 = 5 * 60_000;
-/// A new title's wait lasts at least this with others in the room (ms), so they can follow first.
-pub const FOLLOW_GRACE_MS: i64 = 4_000;
 /// Statuses this soon after a state change aren't judged for "max time difference" (ms).
 pub const DIFF_SETTLE_MS: i64 = 1_500;
 /// Seconds.
@@ -133,6 +131,8 @@ pub(crate) struct Member {
     pub picking: bool,
     /// Can't open the room's title: never waited for.
     pub cant: bool,
+    /// On their way to the room's titles: a new title waits for them.
+    pub follow: bool,
     /// Reported one-way delay (ms).
     pub delay: Option<f64>,
 }
@@ -141,8 +141,6 @@ pub(crate) struct Member {
 pub(crate) struct Hold {
     pub waiting: Vec<String>,
     pub since: i64,
-    /// See FOLLOW_GRACE_MS.
-    pub grace_until: i64,
     /// A catch-up wait: no time limit, nobody else joins it.
     pub catchup: bool,
 }
@@ -393,14 +391,13 @@ impl Room {
         let mut waiting: Vec<(u64, String)> = self
             .members
             .values()
-            // a new title waits for everyone in a player; otherwise those watching. Pickers too.
-            .filter(|m| (m.picking || if fresh { m.in_player } else { m.watching }) && !m.cant)
+            // a new title waits for everyone in a player or following; otherwise those watching. Pickers too.
+            .filter(|m| (m.picking || if fresh { m.in_player || m.follow } else { m.watching }) && !m.cant)
             // a play where the room already was doesn't wait for those loaded there
             .filter(|m| !(same_spot && (m.ready_seq == old.seq || m.loaded_at_spot(self.moved_seq))))
             .map(|m| (m.order, m.id.clone()))
             .collect();
-        let others = self.members.len() > 1;
-        if waiting.is_empty() && !(fresh && others) {
+        if waiting.is_empty() {
             return false;
         }
         waiting.sort();
@@ -411,7 +408,6 @@ impl Room {
         self.hold = Some(Hold {
             waiting: waiting.into_iter().map(|(_, id)| id).collect(),
             since: now,
-            grace_until: if fresh && others { now + FOLLOW_GRACE_MS } else { now },
             catchup: false,
         });
         self.dirty = true;
@@ -440,7 +436,7 @@ impl Room {
         h.waiting.retain(|id| {
             members
                 .get(id)
-                .is_some_and(|m| (m.in_player || m.picking) && !m.cant && m.ready_seq != seq)
+                .is_some_and(|m| (m.in_player || m.picking || m.follow) && !m.cant && m.ready_seq != seq)
         });
         if h.waiting.len() != before {
             self.dirty = true;
@@ -453,7 +449,7 @@ impl Room {
         } else {
             HOLD_MAX_MS
         };
-        if (h.waiting.is_empty() && now >= h.grace_until) || now - h.since > limit {
+        if h.waiting.is_empty() || now - h.since > limit {
             self.release(now);
         }
     }
@@ -494,7 +490,6 @@ impl Room {
         self.hold = Some(Hold {
             waiting: behind.into_iter().map(|(_, id)| id).collect(),
             since: now,
-            grace_until: now,
             catchup: true,
         });
         self.dirty = true;
