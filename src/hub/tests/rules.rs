@@ -1072,20 +1072,52 @@ fn a_pause_is_scheduled_like_a_start_and_a_play_before_it_cancels_it() {
 }
 
 #[test]
-fn a_pause_before_a_start_has_come_stays_at_the_start() {
+fn a_pause_before_a_start_has_come_cancels_it() {
     let (hub, host, guest, mut rg) = watching_room("off");
     send(&hub, &host, r#"{"t":"pause","pos":12,"at":2000}"#, 2000);
     status_at(&hub, &host, 12.09, true, None, 2500);
     status_at(&hub, &guest, 12.09, true, None, 2500);
     send(&hub, &host, r#"{"t":"play","pos":12.09,"at":3000}"#, 3000);
     let start = last_of(&drain(&mut rg), "state")["state"]["at"].as_i64().unwrap();
-    assert!(start > 3000);
-    // paused 10 ms after the play: the pause lands 10 ms after the start, so the room moves 0.01 s, not the 0.09 s of its lead
-    send(&hub, &host, r#"{"t":"pause","pos":12.09,"at":3010}"#, 3010);
+    assert!(start > 3010);
+    // paused 10 ms after the play: nobody starts, the room stays where the start would have been
+    send(&hub, &host, r#"{"t":"pause","pos":12.5,"at":3010}"#, 3010);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!((st["paused"].as_bool(), st["at"].as_i64()), (Some(true), Some(3010)));
+    assert!((st["pos"].as_f64().unwrap() - 12.09).abs() < 1e-9, "{st}");
+}
+
+#[test]
+fn a_pause_before_a_speed_change_lands_is_scheduled_as_usual() {
+    let (hub, host, _guest, mut rg) = watching_room("off");
+    // playing since 1000 at 10 s; 1.5x from 3090
+    send(&hub, &host, r#"{"t":"rate","pos":12.03,"at":3000,"rate":1.5}"#, 3000);
+    drain(&mut rg);
+    // the room is moving: the pause is scheduled ahead, from where it will be
+    send(&hub, &host, r#"{"t":"pause","pos":12.04,"at":3040}"#, 3040);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!(st["paused"].as_bool(), Some(true));
+    assert!(st["at"].as_i64().unwrap() > 3040);
+    assert!(st["pos"].as_f64().unwrap() > 12.04, "{st}");
+}
+
+#[test]
+fn a_pause_during_a_skips_hold_pauses_at_the_spot() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    status_at(&hub, &host, 11.0, false, None, 2000);
+    send(&hub, &guest, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!((st["hold"].as_bool(), st["brief"].as_bool()), (Some(true), Some(true)));
+    let seq = st["seq"].as_i64();
+    send(&hub, &host, r#"{"t":"pause","pos":100,"at":2100}"#, 2100);
     let st = last_of(&drain(&mut rg), "state")["state"].clone();
     assert_eq!(
-        (st["paused"].as_bool(), st["at"].as_i64()),
-        (Some(true), Some(start + 10))
+        (st["paused"].as_bool(), st["hold"].as_bool(), st["pos"].as_f64()),
+        (Some(true), None, Some(100.0))
     );
-    assert!((st["pos"].as_f64().unwrap() - 12.10).abs() < 1e-9, "{st}");
+    // the skipper loading afterwards doesn't start anyone
+    status_at(&hub, &guest, 100.0, true, seq, 2300);
+    hub.tick(3000);
+    assert!(no_state(&drain(&mut rg)));
+    assert!(hub.lock().rooms[&host.code].state.paused);
 }

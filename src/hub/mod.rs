@@ -979,6 +979,15 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         room.broadcast_state(t, (who, id), now);
         return;
     }
+    // a pause before a start has come (not a speed change, which is already moving): it never starts
+    if t == "pause" && !old.paused && old.at > now && old.prev.is_none() && room.hold.is_none() {
+        room.state.pos = old.pos;
+        room.state.paused = true;
+        room.state.at = now;
+        room.state.seq += 1;
+        room.broadcast_state(t, (who, id), now);
+        return;
+    }
     // during a hold: a skip moves it, a play starts now, a pause ends it
     let prev = room.hold.take();
     let held = prev.is_some();
