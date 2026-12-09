@@ -369,12 +369,16 @@ async fn create_join_and_sync() {
     assert_eq!(expect_room(&mut host).await["members"].as_array().unwrap().len(), 2);
 
     // host-only: the guest is denied and reverted
-    send(&mut guest, json!({"t":"seek","pos":10})).await;
+    send(&mut guest, json!({"t":"seek","pos":10,"ref":"g1"})).await;
     expect(&mut guest, "denied").await;
     expect_state(&mut guest, "revert").await;
 
     // the host's play reaches the guest
-    send(&mut host, json!({"t":"play","pos":42.5,"at":now() - 0.5,"rate":1})).await;
+    send(
+        &mut host,
+        json!({"t":"play","pos":42.5,"at":now() - 0.5,"rate":1,"ref":"h1"}),
+    )
+    .await;
     let st = expect_state(&mut guest, "play").await;
     assert_eq!(st["by"], "Host");
     assert_eq!(st["state"]["pos"], 42.5);
@@ -383,10 +387,11 @@ async fn create_join_and_sync() {
     // shared mode lets the guest control
     send(&mut host, json!({"t":"mode","mode":"shared"})).await;
     assert_eq!(expect_room(&mut guest).await["mode"], "shared");
-    send(&mut guest, json!({"t":"pause","pos":50})).await;
+    send(&mut guest, json!({"t":"pause","pos":50,"ref":"g2"})).await;
     let st = expect_state(&mut host, "pause").await;
     assert_eq!(st["by"], "Guest");
     assert_eq!(st["byId"], gw["you"], "names aren't unique, so the id says who");
+    assert_eq!(st["ref"], "g2", "the press's id comes back with it");
     assert_eq!(st["state"]["seq"], 2);
 }
 

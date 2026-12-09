@@ -111,8 +111,16 @@ pub fn join(hub: &Hub, json: &str, now: i64) -> (Session, mpsc::Receiver<Utf8Byt
     (hub.join(&hello(json), o, now).unwrap(), r)
 }
 
+/// Presses get an id when the test leaves it out.
 pub fn send(hub: &Hub, who: &Session, json: &str, now: i64) {
-    hub.handle(who, msg(json), now);
+    let press = ["play", "pause", "seek", "rate"]
+        .iter()
+        .any(|t| json.contains(&format!(r#""t":"{t}""#)));
+    if press && !json.contains(r#""ref""#) {
+        hub.handle(who, msg(&json.replacen('{', r#"{"ref":"p1","#, 1)), now);
+    } else {
+        hub.handle(who, msg(json), now);
+    }
 }
 
 /// The host plays "tt1" from 10 s (at 1000 ms) and a guest, Gus, watches along.

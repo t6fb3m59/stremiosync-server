@@ -65,6 +65,17 @@ pub struct Playback {
     /// Server ms.
     pub at: f64,
     pub rate: f64,
+    /// The press's id, sent back with what it caused.
+    #[serde(rename = "ref")]
+    pub press: String,
+}
+
+impl Playback {
+    pub const MAX_REF: usize = 16;
+
+    pub fn valid(&self) -> bool {
+        !self.press.is_empty() && self.press.len() <= Self::MAX_REF
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -271,6 +282,9 @@ pub enum ServerMsg<'a> {
         /// Who `by` is, so a client can tell its own changes apart (names aren't unique).
         #[serde(rename = "byId", skip_serializing_if = "str::is_empty")]
         by_id: &'a str,
+        /// The press that caused it.
+        #[serde(rename = "ref", skip_serializing_if = "str::is_empty")]
+        press: &'a str,
         srv: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
         waiting: Option<&'a [String]>,
@@ -280,6 +294,8 @@ pub enum ServerMsg<'a> {
     Room(&'a RoomView),
     Denied {
         msg: &'a str,
+        #[serde(rename = "ref", skip_serializing_if = "str::is_empty")]
+        press: &'a str,
     },
     Error {
         code: &'a str,

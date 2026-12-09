@@ -621,3 +621,41 @@ fn a_server_with_its_own_invite_text_tells_whoever_joins() {
         Invite::MAX_CHARS
     );
 }
+
+#[test]
+fn a_press_gets_its_id_back() {
+    let hub = Hub::new(None);
+    let (host, mut rh) = join(
+        &hub,
+        r#"{"t":"hello","v":3,"create":true,"mode":"host","id":"hhhhhhhh"}"#,
+        1000,
+    );
+    let (guest, mut rg) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"gggggggg"}}"#, host.code),
+        1000,
+    );
+    drain(&mut rh);
+    drain(&mut rg);
+    send(&hub, &host, r#"{"t":"play","pos":5,"ref":"a1"}"#, 1100);
+    assert_eq!(last_of(&drain(&mut rh), "state")["ref"], "a1");
+    send(&hub, &guest, r#"{"t":"pause","pos":5,"ref":"b2"}"#, 1200);
+    assert_eq!(last_of(&drain(&mut rg), "denied")["ref"], "b2");
+    send(&hub, &host, r#"{"t":"rate","rate":99,"ref":"c3"}"#, 1300);
+    assert_eq!(last_of(&drain(&mut rh), "denied")["ref"], "c3");
+    // without an id it's dropped
+    hub.handle(&host, ClientMsg::parse(r#"{"t":"pause","pos":5}"#).unwrap(), 1400);
+    assert!(drain(&mut rh).is_empty());
+}
+
+#[test]
+fn a_sync_says_which_press_of_yours_arrived_last() {
+    let hub = Hub::new(None);
+    let (host, mut rh) = join(&hub, r#"{"t":"hello","v":3,"create":true,"id":"hhhhhhhh"}"#, 1000);
+    send(&hub, &host, r#"{"t":"pause","pos":5,"ref":"x9"}"#, 1100);
+    drain(&mut rh);
+    send(&hub, &host, r#"{"t":"resync"}"#, 1200);
+    let st = last_of(&drain(&mut rh), "state");
+    assert_eq!(st["action"], "sync");
+    assert_eq!(st["ref"], "x9");
+}

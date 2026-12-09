@@ -628,6 +628,7 @@ impl Hub {
                         rate_lag: None,
                         start_lag: None,
                         stop_lag: None,
+                        last_press: String::new(),
                     },
                 );
             }
@@ -667,15 +668,22 @@ impl Hub {
             return; // slot taken over by a newer connection
         };
         m.last_seen = now;
+        if let ClientMsg::Play(p) | ClientMsg::Pause(p) | ClientMsg::Seek(p) | ClientMsg::Rate(p) = &msg
+            && p.valid()
+        {
+            m.last_press.clone_from(&p.press);
+        }
         let who = m.name.clone();
         let is_host = s.id == room.host;
         let can_control = is_host || room.mode == Mode::Shared;
 
         match msg {
+            ClientMsg::Play(ref p) | ClientMsg::Pause(ref p) | ClientMsg::Seek(ref p) | ClientMsg::Rate(ref p)
+                if !p.valid() => {}
             ClientMsg::Play(p) | ClientMsg::Pause(p) | ClientMsg::Seek(p) | ClientMsg::Rate(p) if !can_control => {
-                let _ = p;
                 m.out.send(&encode(&ServerMsg::Denied {
                     msg: "Only the host controls playback",
+                    press: &p.press,
                 }));
                 room.sync_member(&s.id, "revert", now);
             }
@@ -987,7 +995,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         room.state.paused = false;
         room.state.at = now;
         room.state.seq += 1;
-        room.broadcast_state(t, (who, id), now);
+        room.broadcast_press(t, (who, id), &p.press, now);
         return;
     }
     // a pause before a start has come (not a speed change, which is already moving): it never starts
@@ -996,7 +1004,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         room.state.paused = true;
         room.state.at = now;
         room.state.seq += 1;
-        room.broadcast_state(t, (who, id), now);
+        room.broadcast_press(t, (who, id), &p.press, now);
         return;
     }
     // during a hold: a skip moves it, a play starts now, a pause ends it
@@ -1047,7 +1055,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
     if held || room.hold.is_some() {
         room.dirty = true;
     }
-    room.broadcast_state(t, (who, id), now);
+    room.broadcast_press(t, (who, id), &p.press, now);
 }
 
 pub const RATE_MIN: f64 = 0.25;
@@ -1060,7 +1068,15 @@ fn valid_rate(r: f64) -> Option<f64> {
 /// A new speed. Playing, it's scheduled like a start, so everyone changes together: the room runs at the old speed
 /// until then and goes on from there at the new one.
 fn set_rate(room: &mut Room, p: msg::Playback, id: &str, who: &str, now: i64) {
-    let Some(rate) = valid_rate(p.rate) else { return };
+    let Some(rate) = valid_rate(p.rate) else {
+        if let Some(m) = room.members.get(id) {
+            m.out.send(&encode(&ServerMsg::Denied {
+                msg: "That speed isn't possible",
+                press: &p.press,
+            }));
+        }
+        return;
+    };
     let old = room.state;
     let start_to_come = now < old.at && old.prev.is_none();
     if !old.paused && !start_to_come {
@@ -1078,7 +1094,7 @@ fn set_rate(room: &mut Room, p: msg::Playback, id: &str, who: &str, now: i64) {
     // paused, or a start still to come: it starts at the new speed
     room.state.rate = rate;
     room.state.seq += 1;
-    room.broadcast_state("rate", (who, id), now);
+    room.broadcast_press("rate", (who, id), &p.press, now);
 }
 
 #[cfg(test)]

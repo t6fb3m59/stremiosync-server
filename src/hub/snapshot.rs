@@ -79,6 +79,7 @@ struct SMember<'a> {
     ready_seq: i64,
     picking: bool,
     delay: Option<f64>,
+    last_press: Cow<'a, str>,
 }
 
 fn id(s: &str) -> Id {
@@ -189,6 +190,7 @@ fn save_room(r: &Room) -> SRoom<'_> {
                 ready_seq: m.ready_seq,
                 picking: m.picking,
                 delay: m.delay,
+                last_press: Cow::Borrowed(&m.last_press),
             })
             .collect(),
         empty_since: r.empty_since,
@@ -270,6 +272,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     rate_lag: None,
                     start_lag: None,
                     stop_lag: None,
+                    last_press: m.last_press.into_owned(),
                 };
                 (id, member)
             })

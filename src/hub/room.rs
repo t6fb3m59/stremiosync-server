@@ -162,6 +162,8 @@ pub(crate) struct Member {
     pub rate_lag: Option<f64>,
     pub start_lag: Option<f64>,
     pub stop_lag: Option<f64>,
+    /// The id of their last press, told back in their `sync`, so after a reconnect they know whether it arrived.
+    pub last_press: String,
 }
 
 /// Members the room waits for before it plays.
@@ -329,7 +331,12 @@ impl Room {
     }
 
     /// The play state to everyone, with the view if it changed too.
-    pub fn broadcast_state(&mut self, action: &str, (by, by_id): (&str, &str), now: i64) {
+    pub fn broadcast_state(&mut self, action: &str, by: (&str, &str), now: i64) {
+        self.broadcast_press(action, by, "", now);
+    }
+
+    /// A state a member's press caused, carrying its id.
+    pub fn broadcast_press(&mut self, action: &str, (by, by_id): (&str, &str), press: &str, now: i64) {
         self.changed_at = now;
         let view = self.take_view_update();
         let waiting = self.hold.as_ref().map(|h| h.waiting.clone());
@@ -338,6 +345,7 @@ impl Room {
             action,
             by,
             by_id,
+            press,
             srv: now,
             waiting: waiting.as_deref(),
             room: view.as_ref(),
@@ -348,12 +356,14 @@ impl Room {
     /// State and full view for one member (`sync`, or `revert` after a refused change).
     pub fn sync_member(&mut self, id: &str, action: &str, now: i64) {
         let view = self.current_view();
+        let press = self.members.get(id).map(|m| m.last_press.clone()).unwrap_or_default();
         let waiting = self.hold.as_ref().map(|h| h.waiting.clone());
         let msg = ServerMsg::State {
             state: &self.state,
             action,
             by: "",
             by_id: "",
+            press: &press,
             srv: now,
             waiting: waiting.as_deref(),
             room: Some(&view),
