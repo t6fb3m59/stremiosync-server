@@ -11,7 +11,7 @@ imagePullSecrets: []
 # Let Keel (keel.sh) update the image on its own. A restart ends open rooms.
 autoUpdate:
   keel: false
-  policy: major               # every release; minor: stay on 1.x (2.0 may need a new plugin); patch: 1.0.x only
+  policy: major               # every release; minor: stay on 1.x; patch: stay on 1.1.x. Any release may need a new plugin: see its notes
   schedule: "@every 5m"       # how often Keel checks for a new image
 
 # Save the rooms on shutdown and load them on start, so viewers stay in their rooms through a restart or update

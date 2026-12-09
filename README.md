@@ -11,8 +11,8 @@ The plugin works without a server: by default its rooms run through public Nostr
 
 ## Features
 
-- **Rooms by code:** 16-character room codes that are the room's secret (as in Nostr rooms), an optional server password, shared or host-only playback control, and a host crown that survives a brief disconnect.
-- **One authoritative play state per room**, with NTP-style clock checks and scheduled starts, so every player starts at the same moment.
+- **Rooms by code:** 16-character room codes that are the room's secret (as in Nostr rooms), an optional server password, playback control for everyone or only the host, and a host who stays host through a brief disconnect.
+- **One authoritative play state per room**, with NTP-style clock checks, and plays and speed changes scheduled so every player changes at the same moment.
 - **Room rules** set by the host: pause when someone drops out, wait for everyone to load, and a maximum time difference.
 - **Nothing stored by default:** rooms live in memory and close 10 minutes after they're empty. Optionally, they're saved on shutdown and loaded on start, so viewers stay in their rooms through a restart or update.
 - **Privacy by design:** room codes and passwords never reach the server, member IDs are different for every server and room, and the logs contain no names, IDs, codes or IP addresses.
@@ -62,7 +62,7 @@ Both publish the server on port 30801 of your nodes, for your reverse proxy. The
 
 In Stremio Enhanced: Settings → Plugins → StremioSync → **Servers**. Add your server's address (for example `watch.example.org`) and pick it for new rooms. If the server has a password, a field for it appears next to the server there; the plugin checks it with the server, and proves it on each connection without ever sending it.
 
-The server speaks room protocol version **1**, documented in the plugin's [protocol reference](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md). A plugin speaking another version is refused with a clear message asking to update.
+The server speaks room protocol version **3**, documented in the plugin's [protocol reference](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md). A plugin speaking another version is refused with a clear message asking to update.
 
 ## Security
 
