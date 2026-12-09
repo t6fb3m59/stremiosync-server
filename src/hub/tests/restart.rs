@@ -36,7 +36,7 @@ fn a_restarted_server_takes_everyone_back_into_their_room() {
     assert_eq!(g.id, guest.id);
     let msgs = drain(&mut rg);
     let room = last_room(&msgs);
-    assert_eq!(room["hostId"], host.id, "the host keeps the crown while away");
+    assert_eq!(room["hostId"], host.id, "the host stays host while away");
     assert_eq!(room["media"]["key"], "tt1");
     assert_eq!(room["members"].as_array().unwrap().len(), 2);
     let gus = room["members"]

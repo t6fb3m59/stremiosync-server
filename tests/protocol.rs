@@ -32,6 +32,7 @@ async fn start_with(password: &str, trusted_proxies: &str) -> String {
         trusted_proxies: stremiosync_server::parse_trusted_proxies(trusted_proxies).unwrap(),
         extra_origins: vec![],
         invite: Default::default(),
+        log_summary: None,
     };
     tokio::spawn(serve(listener, config, std::future::pending()));
     addr

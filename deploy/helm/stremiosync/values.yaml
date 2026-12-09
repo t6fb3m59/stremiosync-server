@@ -76,6 +76,10 @@ limits:
   messages: 20      # messages a second per connection
   serverGuesses: 0  # wrong passwords and room codes a minute for the whole server
 
+logging:
+  level: info          # error, warn, info, or debug (also each room opening, closing, joining and leaving)
+  summarySeconds: 300  # a line with the totals this often, only when they changed; 0 = none
+
 resources:
   requests:
     cpu: 10m

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use serde_json::Value;
-use tracing::info;
+use tracing::debug;
 
 use super::msg::{MemberView, RoomView, ServerMsg, encode};
 use super::{Outlet, clamp_pos, short};
@@ -383,7 +383,7 @@ impl Room {
         }
         let at = if self.state.at <= heard { heard.min(now) } else { now };
         if dur > 0.0 && self.state.expected(at) >= dur - FINISHED_S {
-            info!("room {}: a member finished the title", short(&self.code));
+            debug!("room {}: a member finished the title", short(&self.code));
             return;
         }
         self.state.pos = clamp_pos(self.state.expected(at));
@@ -391,7 +391,7 @@ impl Room {
         self.state.at = now;
         self.state.prev = None;
         self.state.seq += 1;
-        info!("room {}: a member dropped out, paused", short(&self.code));
+        debug!("room {}: a member dropped out, room paused", short(&self.code));
         self.broadcast_state("away", (name, id), now);
     }
 
@@ -522,7 +522,7 @@ impl Room {
             catchup: true,
         });
         self.dirty = true;
-        info!("room {}: waiting for a member to catch up", short(&self.code));
+        debug!("room {}: waiting for a member to catch up", short(&self.code));
         self.broadcast_state("catchup", (name, id), now);
     }
 
@@ -554,7 +554,7 @@ impl Room {
         }
     }
 
-    /// Gives the crown to the longest-present member after the grace period (or at once if there's no host).
+    /// Makes host the longest-present member after the grace period (or at once if there's no host).
     pub fn fix_host(&mut self, now: i64, grace: i64) -> bool {
         if self.members.is_empty() || self.members.contains_key(&self.host) {
             return false;
@@ -573,11 +573,11 @@ impl Room {
         false
     }
 
-    /// Removes a member: a dropout if watching, and the crown moves after the grace period if host.
+    /// Removes a member: a dropout if watching, and the host role moves on after the grace period.
     pub fn remove_member(&mut self, id: &str, now: i64) {
         let Some(gone) = self.members.remove(id) else { return };
         self.excused.retain(|e| e != id);
-        info!(
+        debug!(
             "room {}: a member left ({} in the room)",
             short(&self.code),
             self.members.len()

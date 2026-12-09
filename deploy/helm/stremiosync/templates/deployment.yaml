@@ -84,6 +84,10 @@ spec:
               value: {{ .Values.limits.messages | quote }}
             - name: STREMIOSYNC_SERVER_GUESS_LIMIT
               value: {{ .Values.limits.serverGuesses | quote }}
+            - name: STREMIOSYNC_LOG_LEVEL
+              value: {{ .Values.logging.level | quote }}
+            - name: STREMIOSYNC_LOG_SUMMARY
+              value: {{ .Values.logging.summarySeconds | quote }}
             {{- if eq (include "stremiosync.snapshot" .) "true" }}
             - name: STREMIOSYNC_STATE_FILE
               value: /data/rooms.snap

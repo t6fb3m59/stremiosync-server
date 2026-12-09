@@ -71,6 +71,8 @@ pub struct Config {
     /// Connections from these may say who the client is (`X-Forwarded-For`), for the guess limits.
     pub trusted_proxies: Vec<IpNet>,
     pub invite: Invite,
+    /// How often to log the totals (rooms, people, watching) when they changed. None: never.
+    pub log_summary: Option<Duration>,
 }
 
 /// This device only: itself, its Docker networks, and the usual Kubernetes pod networks (k3s and RKE2, Flannel,
@@ -182,12 +184,24 @@ pub async fn serve(
     };
 
     let ticker = {
-        let app = app.clone();
+        let (app, log_summary) = (app.clone(), config.log_summary);
         tokio::spawn(async move {
             let mut t = tokio::time::interval(TICK);
+            let (mut logged, mut last) = (Instant::now(), (0, 0, 0));
             loop {
                 t.tick().await;
                 app.hub.tick(now_ms());
+                if let Some(every) = log_summary
+                    && logged.elapsed() >= every
+                {
+                    logged = Instant::now();
+                    let totals = app.hub.totals();
+                    if totals != last {
+                        let (rooms, people, watching) = totals;
+                        info!("{rooms} rooms, {people} people connected, {watching} watching");
+                        last = totals;
+                    }
+                }
             }
         })
     };

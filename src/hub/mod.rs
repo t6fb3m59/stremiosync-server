@@ -13,7 +13,7 @@ use axum::extract::ws::Utf8Bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
-use tracing::info;
+use tracing::debug;
 
 use crate::auth::{self, Verifier};
 pub use crate::clock::now_ms;
@@ -48,7 +48,7 @@ impl Default for Limits {
 
 /// A member silent this long is offline; a closed connection keeps its slot this long.
 pub const OFFLINE_MS: i64 = 3_000;
-/// A host who drops may come back within this and keep the crown.
+/// A host who drops may come back within this and stay host.
 pub const HOST_GRACE_MS: i64 = 20_000;
 pub const EMPTY_ROOM_MS: i64 = 10 * 60_000;
 /// After a restart, members keep their slots this long, so a slow update doesn't cost them the room.
@@ -456,6 +456,17 @@ impl Hub {
         self.lock().rooms.len()
     }
 
+    /// Rooms, people in them, and people watching the room's title.
+    pub fn totals(&self) -> (usize, usize, usize) {
+        let st = self.lock();
+        let members = || st.rooms.values().flat_map(|r| r.members.values());
+        (
+            st.rooms.len(),
+            members().count(),
+            members().filter(|m| m.watching).count(),
+        )
+    }
+
     /// Creates or joins a room (or takes back the member's slot).
     pub fn join(&self, hello: &Hello, out: Outlet, now: i64) -> Result<Session, JoinError> {
         if hello.v != f64::from(PROTO_VERSION) {
@@ -520,7 +531,7 @@ impl Hub {
                 match oldest {
                     Some((_, c)) => {
                         st.rooms.remove(&c);
-                        info!("room {} closed (empty, server full)", short(&c));
+                        debug!("room {} closed (empty, server full)", short(&c));
                     }
                     None => return Err(JoinError::ServerFull),
                 }
@@ -531,7 +542,7 @@ impl Hub {
             room.wait = hello.wait.unwrap_or(false);
             room.max_diff = clean_diff(hello.max_diff);
             st.rooms.insert(code.clone(), room);
-            info!("room {} opened", short(&code));
+            debug!("room {} opened", short(&code));
             (code, None)
         } else {
             // an empty tag is the plugin's settings check, not a guess
@@ -618,7 +629,7 @@ impl Hub {
             room.host_gone_since = None;
         }
         room.fix_host(now, HOST_GRACE_MS);
-        info!(
+        debug!(
             "room {}: a member joined ({} in the room)",
             short(&code),
             room.members.len()
@@ -849,7 +860,7 @@ impl Hub {
             ClientMsg::Resync(_) => room.sync_member(&s.id, "sync", now),
             ClientMsg::Bye(_) => {
                 room.remove_member(&s.id, now);
-                // a host leaving on purpose hands over the crown now
+                // a host leaving on purpose hands over the host role now
                 if room.fix_host(now, -1) {
                     room.view_changed();
                 }
@@ -878,7 +889,7 @@ impl Hub {
         room.remove_member(&s.id, now);
     }
 
-    /// Housekeeping, twice a second: offline members, the crown, room views, empty rooms, idle guess limits.
+    /// Housekeeping, twice a second: offline members, the host role, room views, empty rooms, idle guess limits.
     pub fn tick(&self, now: i64) {
         for l in [&self.password_guesses, &self.code_guesses] {
             l.lock().unwrap_or_else(|e| e.into_inner()).sweep(now);
@@ -919,9 +930,9 @@ impl Hub {
             let gone = room.members.is_empty() && room.restored;
             let expired = room.members.is_empty() && room.empty_since.is_some_and(|t| now - t > EMPTY_ROOM_MS);
             if gone {
-                info!("room {} closed (nobody came back after the restart)", short(code));
+                debug!("room {} closed (nobody came back after the restart)", short(code));
             } else if expired {
-                info!("room {} closed (empty)", short(code));
+                debug!("room {} closed (empty)", short(code));
             }
             let expired = gone || expired;
             !expired

@@ -75,7 +75,7 @@ Viewers enter it in Stremio Enhanced under Settings → Plugins → StremioSync 
 
 ## Configuration
 
-Set with environment variables or the matching flags (`stremiosync-server --help`). In the Helm chart: `password`, `origins`, `trustedProxies`, `invite.*`, `limits.*` and `roomSnapshot.*` (see its `values.yaml`).
+Set with environment variables or the matching flags (`stremiosync-server --help`). In the Helm chart: `password`, `origins`, `trustedProxies`, `invite.*`, `limits.*`, `logging.*` and `roomSnapshot.*` (see its `values.yaml`).
 
 | Environment variable | Flag | Default | Description |
 |---|---|---|---|
@@ -90,6 +90,8 @@ Set with environment variables or the matching flags (`stremiosync-server --help
 | `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |
 | `STREMIOSYNC_SERVER_GUESS_LIMIT` | `--server-guess-limit` | `0` | Wrong passwords, and wrong room codes, a minute for the whole server, on top of the per-address limits; when used up, people joining wait, members reconnecting don't. `0` = no limit |
 | `STREMIOSYNC_STATE_FILE` | `--state-file` | empty (off) | Save the rooms here on shutdown and load them on start; see [below](#keeping-rooms-through-restarts). The image has a `/data` folder for it: mount a volume there and use `/data/rooms.snap` |
+| `STREMIOSYNC_LOG_LEVEL` | `--log-level` | `info` | How much to log: `error`, `warn`, `info` (start, shutdown, saved rooms, summaries, problems) or `debug` (also each room opening and closing, and people joining, leaving and dropping out) |
+| `STREMIOSYNC_LOG_SUMMARY` | `--log-summary` | `300` | Seconds between summary lines (rooms, people connected, people watching), logged only when the totals changed, so an idle server stays quiet. `0` = none |
 
 By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60). Fixed limits: 64 KiB per message and 256 connections waiting to join. Wrong passwords are limited to 10 per address (then one every 3 s) and wrong room codes to 20 per address (then one a second); members reconnecting to their own room are never held up. That makes guessing a password or a room code online impractical.
 

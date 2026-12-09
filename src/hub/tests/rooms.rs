@@ -375,7 +375,7 @@ fn host_only_mode_reverts_guests() {
 }
 
 #[test]
-fn crown_moves_after_grace() {
+fn host_moves_after_grace() {
     let hub = Hub::new(None);
     let (host, _) = join(&hub, r#"{"t":"hello","v":3,"create":true,"id":"hhhhhhhh"}"#, 0);
     let (guest, mut rg) = join(

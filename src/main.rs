@@ -72,6 +72,33 @@ struct Cli {
     /// Lines invites end with, one picked per room, one per line, instead of the plugin's own. Empty = none
     #[arg(long, env = "STREMIOSYNC_INVITE_LINES")]
     invite_lines: Option<String>,
+
+    /// How much to log: error, warn, info, or debug (also each room opening, closing, joining and leaving)
+    #[arg(long, env = "STREMIOSYNC_LOG_LEVEL", default_value = "info")]
+    log_level: LogLevel,
+
+    /// Seconds between summary lines (rooms, people, watching), logged only when they changed. 0 = none
+    #[arg(long, env = "STREMIOSYNC_LOG_SUMMARY", default_value_t = 300)]
+    log_summary: u64,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl From<LogLevel> for tracing::Level {
+    fn from(l: LogLevel) -> Self {
+        match l {
+            LogLevel::Error => Self::ERROR,
+            LogLevel::Warn => Self::WARN,
+            LogLevel::Info => Self::INFO,
+            LogLevel::Debug => Self::DEBUG,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -103,6 +130,7 @@ async fn main() -> ExitCode {
     }
 
     tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::from(cli.log_level))
         .with_target(false)
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -144,8 +172,12 @@ async fn main() -> ExitCode {
         .map(|a| a.to_string())
         .unwrap_or(cli.listen.clone());
     info!(
-        "StremioSync server {VERSION} on http://{addr} (password={})",
-        password.is_some()
+        "StremioSync server {VERSION} listening on http://{addr}, {}",
+        if password.is_some() {
+            "password required"
+        } else {
+            "open to anyone"
+        }
     );
     let shown: Vec<String> = trusted_proxies.iter().map(ToString::to_string).collect();
     info!(
@@ -167,6 +199,7 @@ async fn main() -> ExitCode {
         },
         state_file: cli.state_file.filter(|p| !p.as_os_str().is_empty()),
         invite: Invite::new(cli.invite_text.as_deref(), cli.invite_lines.as_deref()),
+        log_summary: (cli.log_summary > 0).then(|| std::time::Duration::from_secs(cli.log_summary)),
         trusted_proxies,
         extra_origins: cli
             .origins
