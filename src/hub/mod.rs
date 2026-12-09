@@ -732,6 +732,7 @@ impl Hub {
                         seq: room.state.seq + 1,
                         hold: false,
                         catchup: false,
+                        brief: false,
                     };
                     room.moved_seq = room.state.seq;
                     // whoever is on the new title is watching
@@ -740,7 +741,7 @@ impl Hub {
                         x.watching = x.in_player && x.key == new_key;
                         x.dur = 0.0;
                     }
-                    room.begin_hold(&old, true, now);
+                    room.begin_hold(&old, true, None, now);
                     room.dirty = true;
                     room.broadcast_state("media", (&who, &s.id), now);
                     return;
@@ -965,6 +966,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
     }
     room.state.catchup = false;
     room.state.hold = false;
+    room.state.brief = false;
     room.state.paused = match t {
         "play" => false,
         "pause" => true,
@@ -991,7 +993,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         m.drift_seq = room.state.seq;
     }
     if !(t == "play" && held) {
-        room.begin_hold(&old, false, now);
+        room.begin_hold(&old, false, (t == "seek").then_some(id), now);
     }
     if held || room.hold.is_some() {
         room.dirty = true;

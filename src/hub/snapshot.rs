@@ -59,6 +59,7 @@ struct SHold {
     waiting: Vec<Id>,
     since: i64,
     catchup: bool,
+    skipper: Option<Id>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +159,7 @@ fn save_room(r: &Room) -> SRoom<'_> {
             waiting: h.waiting.iter().map(|w| id(w)).collect(),
             since: h.since,
             catchup: h.catchup,
+            skipper: h.skipper.as_deref().map(id),
         }),
         paused: r.state.paused,
         pos: r.state.pos,
@@ -196,6 +198,7 @@ fn save_room(r: &Room) -> SRoom<'_> {
 
 /// A saved room, its members offline until they reconnect.
 pub(super) fn load_room(s: SRoom, now: i64) -> Room {
+    let brief = s.hold.as_ref().is_some_and(|h| h.skipper.is_some());
     Room {
         code: s.code.into_owned(),
         stored_key: s.stored_key,
@@ -215,6 +218,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
             waiting: h.waiting.iter().map(|w| unid(w)).collect(),
             since: h.since,
             catchup: h.catchup,
+            skipper: h.skipper.as_ref().map(|s| unid(s)),
         }),
         state: PlayState {
             paused: s.paused,
@@ -226,6 +230,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
             seq: s.seq,
             hold: s.held,
             catchup: s.catchup,
+            brief,
         },
         moved_seq: s.seq,
         media: Media {

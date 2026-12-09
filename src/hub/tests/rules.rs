@@ -73,15 +73,17 @@ fn dropping_out_by_going_silent_or_leaving() {
 #[test]
 fn no_rewind_past_someone_elses_change() {
     let (hub, host, _guest, mut rg) = watching_room("anyone");
-    // the guest goes silent at 1 s; at 2 s the host seeks to 100 s
+    // the guest goes silent at 1 s; at 2 s the host seeks to 100 s, loads there, and the room plays on 0.5 s later
     send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64();
+    status_at(&hub, &host, 100.0, true, seq, 2000);
     send(&hub, &host, r#"{"t":"ping"}"#, 1000 + OFFLINE_MS);
     drain(&mut rg);
     hub.tick(1001 + OFFLINE_MS);
     let st = last_of(&drain(&mut rg), "state");
     assert_eq!(st["action"], "away");
-    // paused where it is (100 s + 2.001 s since the seek), not rewound to before the host's seek
-    assert_eq!(st["state"]["pos"], 102.001);
+    // paused where it is (100 s + 1.501 s since the start), not rewound to before the host's seek
+    assert_eq!(st["state"]["pos"], 101.501);
 }
 
 #[test]
@@ -216,6 +218,100 @@ fn waiting_only_for_who_needs_to_load() {
         (Some("resume"), Some(false))
     );
     assert!((st["state"]["pos"].as_f64().unwrap() - held).abs() < 1e-9);
+}
+
+#[test]
+fn a_skip_holds_briefly_in_a_room_that_doesnt_wait() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    status_at(&hub, &host, 11.0, false, None, 2000);
+    send(&hub, &guest, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!(
+        (st["paused"].as_bool(), st["hold"].as_bool(), st["brief"].as_bool()),
+        (Some(true), Some(true), Some(true))
+    );
+    let seq = st["seq"].as_i64();
+    // the host loads first: still held for the one who skipped
+    status_at(&hub, &host, 100.0, true, seq, 2300);
+    assert!(no_state(&drain(&mut rg)));
+    // the skipper loads: everyone starts 0.5 s later, whoever has loaded by then
+    hub.tick(2400);
+    drain(&mut rg);
+    let (o, mut r3) = Outlet::new();
+    let late = hub
+        .join(
+            &hello(&format!(
+                r#"{{"t":"hello","v":3,"room":"{}","id":"llllllll","name":"Lu"}}"#,
+                host.code
+            )),
+            o,
+            2450,
+        )
+        .unwrap();
+    status_at(&hub, &late, 100.0, true, None, 2450);
+    drain(&mut r3);
+    status_at(&hub, &guest, 100.0, true, seq, 2500);
+    let msgs = drain(&mut rg);
+    let st = last_of(&msgs, "state");
+    assert_eq!(st["action"], "resume");
+    assert_eq!(
+        (
+            st["state"]["paused"].as_bool(),
+            st["state"]["at"].as_i64(),
+            st["state"]["brief"].as_bool()
+        ),
+        (Some(false), Some(3000), None)
+    );
+}
+
+#[test]
+fn a_brief_hold_ends_at_once_when_everyone_has_loaded_and_a_dropout_pauses_it() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    status_at(&hub, &host, 11.0, false, None, 2000);
+    send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64();
+    status_at(&hub, &guest, 100.0, true, seq, 2100);
+    status_at(&hub, &host, 100.0, true, seq, 2200);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["action"], "resume");
+    assert!(
+        st["state"]["at"].as_i64().unwrap() < 2700,
+        "started without the extra 0.5 s"
+    );
+
+    // someone dropping out during a brief hold pauses the room there
+    let (_o, mut ro) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"oooooooo"}}"#, host.code),
+        2900,
+    );
+    send(&hub, &host, r#"{"t":"seek","pos":200,"at":3000}"#, 3000);
+    drain(&mut ro);
+    send(&hub, &guest, r#"{"t":"bye"}"#, 3100);
+    let st = last_of(&drain(&mut ro), "state");
+    assert_eq!(st["action"], "away");
+    assert_eq!(
+        (
+            st["state"]["paused"].as_bool(),
+            st["state"]["pos"].as_f64(),
+            st["state"]["hold"].as_bool()
+        ),
+        (Some(true), Some(200.0), None)
+    );
+}
+
+#[test]
+fn a_skip_in_a_room_that_waits_is_not_brief() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"wait","wait":true}"#, 1500);
+    status_at(&hub, &guest, 11.0, false, None, 2000);
+    send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!((st["hold"].as_bool(), st["brief"].as_bool()), (Some(true), None));
+    // the skipper loading doesn't start it: everyone is waited for
+    status_at(&hub, &host, 100.0, true, st["seq"].as_i64(), 2300);
+    hub.tick(3000);
+    assert!(no_state(&drain(&mut rg)));
 }
 
 #[test]
@@ -550,6 +646,9 @@ fn a_player_reporting_0_at_the_end_of_the_title_is_not_behind() {
 fn max_time_difference_not_right_after_a_change_and_off() {
     let (hub, host, guest, mut rg) = diff_room();
     send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64();
+    status_at(&hub, &host, 100.0, true, seq, 2000);
+    status_at(&hub, &guest, 100.0, true, seq, 2000);
     drain(&mut rg);
     // a status from just after the skip (the player may not have moved yet) isn't judged
     status_at(&hub, &guest, 13.0, false, None, 3_000);

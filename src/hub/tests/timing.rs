@@ -15,6 +15,7 @@ fn expected_position() {
         seq: 0,
         hold: false,
         catchup: false,
+        brief: false,
     };
     assert_eq!(s.expected(3000), 102.0);
     // a scheduled start: until then, it stays where it starts
@@ -82,6 +83,7 @@ fn alone_a_play_starts_at_once() {
 #[test]
 fn skips_and_pauses_keep_the_moment_they_were_made() {
     let (hub, host, _guest, mut rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"pause","pos":40,"at":1800}"#, 1800);
     send(&hub, &host, r#"{"t":"seek","pos":50,"at":1900}"#, 2000);
     assert_eq!(last_of(&drain(&mut rg), "state")["state"]["at"], 1900);
     // a timestamp from the future (or too old) is replaced by the server's own

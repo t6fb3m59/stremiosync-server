@@ -17,6 +17,8 @@ pub const FINISHED_S: f64 = 10.0;
 pub const HOLD_MAX_MS: i64 = 30_000;
 /// ... or this, while someone is still picking a source (ms).
 pub const HOLD_PICK_MAX_MS: i64 = 5 * 60_000;
+/// In a room that doesn't wait, a skip starts at most this long after the skipper has loaded (ms).
+pub const SKIP_HOLD_MS: i64 = 500;
 /// Statuses this soon after a state change aren't judged for "max time difference" (ms).
 pub const DIFF_SETTLE_MS: i64 = 1_500;
 /// Seconds.
@@ -46,6 +48,9 @@ pub struct PlayState {
     /// Waiting for someone behind to catch up ("max time difference").
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub catchup: bool,
+    /// A skip's short hold in a room that doesn't wait: nobody is shown a wait.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub brief: bool,
 }
 
 impl PlayState {
@@ -59,6 +64,7 @@ impl PlayState {
             seq: 0,
             hold: false,
             catchup: false,
+            brief: false,
         }
     }
 
@@ -157,6 +163,8 @@ pub(crate) struct Hold {
     pub since: i64,
     /// A catch-up wait: no time limit, nobody else joins it.
     pub catchup: bool,
+    /// A skip in a room that doesn't wait: held only until shortly after this member (who skipped) has loaded.
+    pub skipper: Option<String>,
 }
 
 pub(crate) struct Room {
@@ -382,8 +390,14 @@ impl Room {
             PauseWhen::Host => id == self.host,
             PauseWhen::Anyone => true,
         };
-        if !covered || self.state.paused || self.media.key.is_empty() {
+        if !covered || (self.state.paused && !self.state.brief) || self.media.key.is_empty() {
             return;
+        }
+        // a skip's short hold becomes a pause
+        if self.state.brief {
+            self.hold = None;
+            self.state.hold = false;
+            self.state.brief = false;
         }
         let at = if self.state.at <= heard { heard.min(now) } else { now };
         if dur > 0.0 && self.state.expected(at) >= dur - FINISHED_S {
@@ -409,11 +423,13 @@ impl Room {
     /// "Wait for everyone": hold the new play until everyone has loaded. `fresh`: a new title.
     /// Alone, the room always waits for your own player, so loading doesn't leave you behind.
     /// A play from a pause always waits for whoever is still loading the spot.
+    /// Otherwise a skip (`skipper`) holds briefly, so those who load in time start together.
     /// Returns whether the room holds.
-    pub fn begin_hold(&mut self, old: &PlayState, fresh: bool, now: i64) -> bool {
+    pub fn begin_hold(&mut self, old: &PlayState, fresh: bool, skipper: Option<&str>, now: i64) -> bool {
         let alone = self.members.len() <= 1;
         let from_pause = old.paused && !fresh;
-        if self.state.paused || !(self.wait || alone || from_pause) {
+        let full = self.wait || alone || from_pause;
+        if self.state.paused || !(full || skipper.is_some()) {
             return false;
         }
         let pos = clamp_pos(self.state.expected(now));
@@ -436,10 +452,12 @@ impl Room {
         self.state.prev = None;
         self.state.paused = true;
         self.state.hold = true;
+        self.state.brief = !full;
         self.hold = Some(Hold {
             waiting: waiting.into_iter().map(|(_, id)| id).collect(),
             since: now,
             catchup: false,
+            skipper: if full { None } else { skipper.map(str::to_string) },
         });
         self.dirty = true;
         true
@@ -447,13 +465,18 @@ impl Room {
 
     /// Ends a hold: everyone starts together from the held position.
     pub fn release(&mut self, now: i64) {
+        self.release_at(now, now + self.start_lead());
+    }
+
+    fn release_at(&mut self, now: i64, at: i64) {
         if self.hold.take().is_none() {
             return;
         }
         self.state.paused = false;
         self.state.hold = false;
         self.state.catchup = false;
-        self.state.at = now + self.start_lead();
+        self.state.brief = false;
+        self.state.at = at;
         self.state.prev = None;
         self.state.seq += 1;
         self.dirty = true;
@@ -483,6 +506,12 @@ impl Room {
         };
         if h.waiting.is_empty() || now - h.since > limit {
             self.release(now);
+        } else if let Some(s) = &h.skipper
+            && !h.waiting.contains(s)
+        {
+            // the skipper has loaded: start shortly, with whoever has loaded by then
+            let at = now + self.start_lead().max(SKIP_HOLD_MS);
+            self.release_at(now, at);
         }
     }
 
@@ -519,11 +548,13 @@ impl Room {
         self.state.paused = true;
         self.state.hold = true;
         self.state.catchup = true;
+        self.state.brief = false;
         self.state.seq += 1;
         self.hold = Some(Hold {
             waiting: behind.into_iter().map(|(_, id)| id).collect(),
             since: now,
             catchup: true,
+            skipper: None,
         });
         self.dirty = true;
         debug!("room {}: waiting for a member to catch up", short(&self.code));
@@ -551,7 +582,7 @@ impl Room {
         }
         let old = self.state;
         self.state.seq += 1;
-        if self.begin_hold(&old, false, now) {
+        if self.begin_hold(&old, false, None, now) {
             self.broadcast_state("wait", (name, id), now);
         } else {
             self.state = old;
