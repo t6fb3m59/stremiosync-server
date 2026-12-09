@@ -103,6 +103,10 @@ pub struct Status {
     pub d: Option<f64>,
     /// How long the player takes to apply a new speed (ms).
     pub sl: Option<f64>,
+    /// How long the player takes to start playing (ms).
+    pub pl: Option<f64>,
+    /// How long the player takes to stop (ms).
+    pub hl: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]

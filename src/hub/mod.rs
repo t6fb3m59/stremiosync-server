@@ -626,6 +626,8 @@ impl Hub {
                         follow: false,
                         delay: None,
                         rate_lag: None,
+                        start_lag: None,
+                        stop_lag: None,
                     },
                 );
             }
@@ -793,6 +795,18 @@ impl Hub {
                 {
                     m.rate_lag = Some(l);
                 }
+                if let Some(l) = st_msg
+                    .pl
+                    .filter(|l| l.is_finite() && *l >= 0.0 && *l <= MAX_REPORTED_DELAY_MS)
+                {
+                    m.start_lag = Some(l);
+                }
+                if let Some(l) = st_msg
+                    .hl
+                    .filter(|l| l.is_finite() && *l >= 0.0 && *l <= MAX_REPORTED_DELAY_MS)
+                {
+                    m.stop_lag = Some(l);
+                }
                 // at the end of their title a player may report 0: finished isn't behind
                 let finished = m.dur > 0.0 && room.state.expected(at) >= m.dur - FINISHED_S;
                 m.drift = (st_msg.in_player
@@ -956,6 +970,15 @@ impl Hub {
 
 fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now: i64) {
     let old = room.state;
+    // a play before a pause has come: it never happens
+    if t == "play" && old.paused && old.at > now && room.hold.is_none() {
+        room.state.pos = clamp_pos(old.expected(now));
+        room.state.paused = false;
+        room.state.at = now;
+        room.state.seq += 1;
+        room.broadcast_state(t, (who, id), now);
+        return;
+    }
     // during a hold: a skip moves it, a play starts now, a pause ends it
     let prev = room.hold.take();
     let held = prev.is_some();
@@ -976,12 +999,18 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         room.state.rate = r;
     }
     room.state.pos = clamp_pos(p.pos);
-    // plays are scheduled a moment ahead so everyone starts together
+    // plays and pauses are scheduled a moment ahead so everyone starts or stops together
     room.state.at = if t == "play" {
         now + room.start_lead()
     } else {
         client_time(p.at, now)
     };
+    // from where it was paused, on to that moment
+    if t == "pause" && !old.paused && !held {
+        let from = room.state.at;
+        room.state.at = now + room.stop_lead();
+        room.state.pos = clamp_pos(room.state.pos + old.expected(room.state.at) - old.expected(from));
+    }
     room.state.prev = None;
     room.state.seq += 1;
     room.note_jump(&old, now);

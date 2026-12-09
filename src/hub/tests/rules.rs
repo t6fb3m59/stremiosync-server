@@ -209,7 +209,10 @@ fn waiting_only_for_who_needs_to_load() {
         ),
         (Some("wait"), Some("Nia"), Some(true))
     );
-    let held = 12.0 + (3600 - started) as f64 / 1000.0;
+    // a pause, scheduled like one: where the room will be then
+    let at = st["state"]["at"].as_i64().unwrap();
+    assert_eq!(at, 3600 + 90);
+    let held = 12.0 + (at - started) as f64 / 1000.0;
     assert!((st["state"]["pos"].as_f64().unwrap() - held).abs() < 1e-9);
     send(&hub, &guest, r#"{"t":"go"}"#, 4000);
     let st = last_of(&drain(&mut rn), "state");
@@ -589,7 +592,7 @@ fn max_time_difference_waits_for_someone_behind() {
     // 3 s behind: within the max, nothing happens
     status_at(&hub, &guest, 13.0, false, None, 6_000);
     assert!(no_state(&drain(&mut rg)));
-    // 7 s behind: the room waits where it is (17 s); the guest is the one waited for and keeps going
+    // 7 s behind: the room waits where it will be 90 ms on (a pause, scheduled); the guest is the one waited for and keeps going
     status_at(&hub, &guest, 10.0, false, None, 8_000);
     let st = last_of(&drain(&mut rg), "state");
     assert_eq!(
@@ -601,7 +604,10 @@ fn max_time_difference_waits_for_someone_behind() {
         ),
         (Some("catchup"), Some(true), Some(true), Some(true))
     );
-    assert_eq!(st["state"]["pos"], 17.0);
+    assert_eq!(
+        (st["state"]["pos"].as_f64(), st["state"]["at"].as_i64()),
+        (Some(17.09), Some(8_090))
+    );
     assert_eq!(st["waiting"], json!([guest.id.clone()]));
     let seq = st["state"]["seq"].as_i64().unwrap();
     // no time limit: still waiting a minute later (both keep reporting)
@@ -618,7 +624,7 @@ fn max_time_difference_waits_for_someone_behind() {
             st["state"]["paused"].as_bool(),
             st["state"]["pos"].as_f64()
         ),
-        (Some("resume"), Some(false), Some(17.0))
+        (Some("resume"), Some(false), Some(17.09))
     );
     assert!(st["state"].get("catchup").is_none());
 }
@@ -1036,4 +1042,50 @@ fn a_quick_pause_and_play_doesnt_wait_for_statuses_from_before_the_pause() {
         (st["action"].as_str(), st["state"]["paused"].as_bool()),
         (Some("play"), Some(false))
     );
+}
+
+#[test]
+fn a_pause_is_scheduled_like_a_start_and_a_play_before_it_cancels_it() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    // the guest takes 100 ms to stop, and the room's messages reach it in 40
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":11,"at":2000,"d":40,"hl":100}"#,
+        2000,
+    );
+    send(&hub, &host, r#"{"t":"pause","pos":12,"at":3000}"#, 3000);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!((st["paused"].as_bool(), st["at"].as_i64()), (Some(true), Some(3170)));
+    assert!((st["pos"].as_f64().unwrap() - 12.17).abs() < 1e-9);
+    let s = hub.lock().rooms[&host.code].state;
+    // still playing until then
+    assert!((s.expected(3070) - 12.07).abs() < 1e-9 && (s.expected(4000) - 12.17).abs() < 1e-9);
+    // a play before it comes: it never happens, the room plays on from where it is
+    send(&hub, &host, r#"{"t":"play","pos":12.1,"at":3100}"#, 3100);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!(
+        (st["paused"].as_bool(), st["at"].as_i64(), st["hold"].as_bool()),
+        (Some(false), Some(3100), None)
+    );
+    assert!((st["pos"].as_f64().unwrap() - 12.1).abs() < 1e-9);
+}
+
+#[test]
+fn a_pause_before_a_start_has_come_stays_at_the_start() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"pause","pos":12,"at":2000}"#, 2000);
+    status_at(&hub, &host, 12.09, true, None, 2500);
+    status_at(&hub, &guest, 12.09, true, None, 2500);
+    send(&hub, &host, r#"{"t":"play","pos":12.09,"at":3000}"#, 3000);
+    let start = last_of(&drain(&mut rg), "state")["state"]["at"].as_i64().unwrap();
+    assert!(start > 3000);
+    // paused 10 ms after the play: the pause lands 10 ms after the start, so the room moves 0.01 s, not the 0.09 s of its lead
+    send(&hub, &host, r#"{"t":"pause","pos":12.09,"at":3010}"#, 3010);
+    let st = last_of(&drain(&mut rg), "state")["state"].clone();
+    assert_eq!(
+        (st["paused"].as_bool(), st["at"].as_i64()),
+        (Some(true), Some(start + 10))
+    );
+    assert!((st["pos"].as_f64().unwrap() - 12.10).abs() < 1e-9, "{st}");
 }

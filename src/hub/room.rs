@@ -25,7 +25,7 @@ pub const DIFF_SETTLE_MS: i64 = 1_500;
 const SAME_SPOT_S: f64 = 1.0;
 /// Margin added to the slowest member's delay for scheduled starts (ms).
 const START_MARGIN_MS: f64 = 30.0;
-pub const MAX_LEAD_MS: i64 = 300;
+pub const MAX_LEAD_MS: i64 = 500;
 /// The same for speed changes, which also wait for the slowest player to apply them.
 pub const MAX_RATE_LEAD_MS: i64 = 500;
 /// Assumed delay of a member that hasn't reported one (ms).
@@ -69,8 +69,14 @@ impl PlayState {
     }
 
     pub fn expected(&self, now: i64) -> f64 {
+        let rate = if self.rate > 0.0 { self.rate } else { 1.0 };
         if self.paused {
-            return self.pos;
+            // a pause still to come: playing until then
+            return if now < self.at {
+                self.pos - (self.at - now) as f64 / 1000.0 * rate
+            } else {
+                self.pos
+            };
         }
         if now <= self.at {
             // a start stays put until then; a speed change runs at the old speed
@@ -78,7 +84,6 @@ impl PlayState {
                 .prev
                 .map_or(self.pos, |p| self.pos - (self.at - now) as f64 / 1000.0 * p);
         }
-        let rate = if self.rate > 0.0 { self.rate } else { 1.0 };
         self.pos + (now - self.at) as f64 / 1000.0 * rate
     }
 }
@@ -155,6 +160,8 @@ pub(crate) struct Member {
     pub delay: Option<f64>,
     /// Reported time their player takes to apply a new speed (ms).
     pub rate_lag: Option<f64>,
+    pub start_lag: Option<f64>,
+    pub stop_lag: Option<f64>,
 }
 
 /// Members the room waits for before it plays.
@@ -195,6 +202,8 @@ pub(crate) struct Room {
     pub host_gone_since: Option<i64>,
     /// Loaded from a snapshot, nobody back yet: closes as soon as the saved slots expire.
     pub restored: bool,
+    /// When the play state last changed (a scheduled start's `at` is later).
+    pub changed_at: i64,
 }
 
 impl Member {
@@ -233,6 +242,7 @@ impl Room {
             empty_since: None,
             host_gone_since: None,
             restored: false,
+            changed_at: now,
         }
     }
 
@@ -320,6 +330,7 @@ impl Room {
 
     /// The play state to everyone, with the view if it changed too.
     pub fn broadcast_state(&mut self, action: &str, (by, by_id): (&str, &str), now: i64) {
+        self.changed_at = now;
         let view = self.take_view_update();
         let waiting = self.hold.as_ref().map(|h| h.waiting.clone());
         let msg = ServerMsg::State {
@@ -354,9 +365,14 @@ impl Room {
 
     // --- scheduled starts
 
-    /// How far ahead a play starts: the slowest member's delay plus a margin, capped. 0 alone.
+    /// How far ahead a play starts: the slowest member's delay and start time, plus a margin, capped.
     pub fn start_lead(&self) -> i64 {
-        self.lead(|_| 0.0, MAX_LEAD_MS)
+        self.lead(|m| m.start_lag.unwrap_or(0.0), MAX_LEAD_MS)
+    }
+
+    /// How far ahead a pause comes: as a start, with the time each player takes to stop.
+    pub fn stop_lead(&self) -> i64 {
+        self.lead(|m| m.stop_lag.unwrap_or(0.0), MAX_LEAD_MS)
     }
 
     /// How far ahead a speed change comes: as a start, plus the time each player takes to apply it.
@@ -370,7 +386,7 @@ impl Room {
             .values()
             .filter(|m| m.connected && (m.watching || m.in_player))
             .collect();
-        if watching.len() < 2 {
+        if watching.is_empty() {
             return 0;
         }
         let worst = watching
@@ -399,7 +415,7 @@ impl Room {
             self.state.hold = false;
             self.state.brief = false;
         }
-        let at = if self.state.at <= heard { heard.min(now) } else { now };
+        let at = if self.changed_at <= heard { heard.min(now) } else { now };
         if dur > 0.0 && self.state.expected(at) >= dur - FINISHED_S {
             debug!("room {}: a member finished the title", short(&self.code));
             return;
@@ -542,8 +558,10 @@ impl Room {
             .map(|m| (m.order, m.id.clone()))
             .collect();
         behind.sort();
-        self.state.pos = clamp_pos(self.state.expected(now));
-        self.state.at = now;
+        // a pause, scheduled like one
+        let at = now + self.stop_lead();
+        self.state.pos = clamp_pos(self.state.expected(at));
+        self.state.at = at;
         self.state.prev = None;
         self.state.paused = true;
         self.state.hold = true;
@@ -583,6 +601,9 @@ impl Room {
         let old = self.state;
         self.state.seq += 1;
         if self.begin_hold(&old, false, None, now) {
+            // a pause, scheduled like one
+            self.state.at = now + self.stop_lead();
+            self.state.pos = clamp_pos(old.expected(self.state.at));
             self.broadcast_state("wait", (name, id), now);
         } else {
             self.state = old;

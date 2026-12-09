@@ -268,6 +268,8 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     delay: m.delay,
                     // reported again with their next status
                     rate_lag: None,
+                    start_lag: None,
+                    stop_lag: None,
                 };
                 (id, member)
             })
@@ -277,5 +279,6 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
         empty_since: s.empty_since,
         host_gone_since: s.host_gone_since,
         restored: true,
+        changed_at: now,
     }
 }

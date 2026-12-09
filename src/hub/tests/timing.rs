@@ -56,12 +56,14 @@ fn a_play_starts_together_after_the_slowest_members_delay() {
         2300,
     );
     send(&hub, &host, r#"{"t":"pause","pos":20,"at":2400}"#, 2400);
-    send(&hub, &host, r#"{"t":"play","pos":20,"at":2500}"#, 2500);
-    assert_eq!(last_of(&drain(&mut rg), "state")["state"]["at"], 2500 + MAX_LEAD_MS);
+    // the pause comes MAX_LEAD_MS later too
+    assert_eq!(last_of(&drain(&mut rg), "state")["state"]["at"], 2400 + MAX_LEAD_MS);
+    send(&hub, &host, r#"{"t":"play","pos":20.5,"at":3000}"#, 3000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["state"]["at"], 3000 + MAX_LEAD_MS);
 }
 
 #[test]
-fn alone_a_play_starts_at_once() {
+fn alone_a_play_is_scheduled_by_the_players_own_start_time() {
     let hub = Hub::new(None);
     let (s, mut r) = join(&hub, r#"{"t":"hello","v":3,"create":true}"#, 0);
     send(
@@ -73,11 +75,12 @@ fn alone_a_play_starts_at_once() {
     send(
         &hub,
         &s,
-        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"pos":0,"at":150}"#,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"pos":0,"at":150,"d":20,"pl":100}"#,
         150,
     );
     send(&hub, &s, r#"{"t":"play","pos":0,"at":200}"#, 200);
-    assert_eq!(last_of(&drain(&mut r), "state")["state"]["at"], 200);
+    // its delay, plus the time its player takes to start, plus the margin
+    assert_eq!(last_of(&drain(&mut r), "state")["state"]["at"], 350);
 }
 
 #[test]
@@ -110,7 +113,7 @@ fn a_speed_change_is_scheduled_like_a_start() {
     let s = hub.lock().rooms[&host.code].state;
     assert_eq!((s.at, s.prev, s.rate), (3140, Some(1.5), 2.0));
     assert!((s.pos - (12.09 + 0.05 * 1.5)).abs() < 1e-9);
-    // a pause ends it: no speed change left to come
+    // a pause ends it: no speed change left to come. It comes 90 ms later, at 2x by then
     send(&hub, &host, r#"{"t":"pause","pos":12.2,"at":3200}"#, 3200);
     let st = last_of(&drain(&mut rg), "state");
     assert!(st["state"].get("prev").is_none());
@@ -118,7 +121,8 @@ fn a_speed_change_is_scheduled_like_a_start() {
     send(&hub, &host, r#"{"t":"rate","at":3300,"rate":1}"#, 3300);
     drain(&mut rg);
     let s = hub.lock().rooms[&host.code].state;
-    assert_eq!((s.at, s.prev, s.rate, s.pos), (3200, None, 1.0, 12.2));
+    assert_eq!((s.at, s.prev, s.rate), (3290, None, 1.0));
+    assert!((s.pos - 12.38).abs() < 1e-9);
     // anything outside Stremio's range is ignored; 4x (its top speed) is fine
     send(&hub, &host, r#"{"t":"rate","pos":0,"at":5000,"rate":9}"#, 5000);
     assert!(no_state(&drain(&mut rg)));
