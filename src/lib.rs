@@ -56,6 +56,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 const READ_IDLE: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(500);
+/// Ticks this far apart mean the server itself didn't run (stopped, or starved of CPU).
+const STALL: Duration = Duration::from_millis(1500);
 const BATCH: usize = 32;
 /// Connections still waiting to say hello, at most.
 const MAX_PENDING: usize = 256;
@@ -187,9 +189,14 @@ pub async fn serve(
         let (app, log_summary) = (app.clone(), config.log_summary);
         tokio::spawn(async move {
             let mut t = tokio::time::interval(TICK);
-            let (mut logged, mut last) = (Instant::now(), (0, 0, 0));
+            let (mut logged, mut last, mut ticked) = (Instant::now(), (0, 0, 0), Instant::now());
             loop {
                 t.tick().await;
+                let gap = ticked.elapsed();
+                ticked = Instant::now();
+                if gap > STALL {
+                    app.hub.stalled(gap.as_millis() as i64, now_ms());
+                }
                 app.hub.tick(now_ms());
                 if let Some(every) = log_summary
                     && logged.elapsed() >= every

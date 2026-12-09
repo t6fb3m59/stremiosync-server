@@ -917,6 +917,17 @@ impl Hub {
         room.remove_member(&s.id, now);
     }
 
+    /// The server didn't run for `ms`: nobody was heard from meanwhile, but that's not their silence.
+    pub fn stalled(&self, ms: i64, now: i64) {
+        debug!("the server didn't run for {ms} ms: that time doesn't count as anyone's silence");
+        let mut st = self.lock();
+        for room in st.rooms.values_mut() {
+            for m in room.members.values_mut() {
+                m.last_seen = (m.last_seen + ms).min(now);
+            }
+        }
+    }
+
     /// Housekeeping, twice a second: offline members, the host role, room views, empty rooms, idle guess limits.
     pub fn tick(&self, now: i64) {
         for l in [&self.password_guesses, &self.code_guesses] {

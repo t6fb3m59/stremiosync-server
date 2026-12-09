@@ -122,3 +122,25 @@ fn a_host_who_leaves_on_purpose_hands_over_at_once() {
     hub.tick(1500);
     assert_eq!(last_room(&drain(&mut rg))["hostId"], guest.id);
 }
+
+#[test]
+fn a_server_stall_isnt_anyones_silence() {
+    let (hub, host, _guest, _rg) = watching_room("anyone");
+    let (_h2, mut rh) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
+        1000,
+    );
+    drain(&mut rh);
+    // the server doesn't run from 1.5 s to 5.5 s; everyone was there until it stopped
+    send(&hub, &host, r#"{"t":"ping"}"#, 1500);
+    hub.stalled(4000, 5500);
+    hub.tick(5500);
+    let msgs = drain(&mut rh);
+    assert!(no_state(&msgs), "{msgs:?}");
+    // but someone still silent after it is offline as usual
+    send(&hub, &host, r#"{"t":"ping"}"#, 5500 + OFFLINE_MS);
+    hub.tick(5000 + 1000 + OFFLINE_MS + 1);
+    let msgs = drain(&mut rh);
+    assert_eq!(last_of(&msgs, "state")["action"].as_str(), Some("away"));
+}
