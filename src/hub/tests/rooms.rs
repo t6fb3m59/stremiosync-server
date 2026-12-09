@@ -560,18 +560,22 @@ fn only_the_host_sets_the_rules() {
     send(&hub, &guest, r#"{"t":"pauseWhen","pauseWhen":"off"}"#, 2000);
     send(&hub, &guest, r#"{"t":"wait","wait":true}"#, 2000);
     send(&hub, &guest, r#"{"t":"maxDiff","maxDiff":9}"#, 2000);
+    send(&hub, &guest, r#"{"t":"catchupAt","catchupAt":5}"#, 2000);
     hub.tick(2000);
     let room = last_room(&drain(&mut rg));
     assert_eq!(
         (
             room["pauseWhen"].as_str(),
             room["wait"].as_bool(),
-            room["maxDiff"].as_f64()
+            room["maxDiff"].as_f64(),
+            room["catchupAt"].as_f64()
         ),
-        (Some("anyone"), Some(false), Some(0.0))
+        (Some("anyone"), Some(false), Some(0.0), Some(1.0))
     );
     send(&hub, &host, r#"{"t":"pauseWhen","pauseWhen":"host"}"#, 3000);
     assert_eq!(last_room(&drain(&mut rg))["pauseWhen"], "host");
+    send(&hub, &host, r#"{"t":"catchupAt","catchupAt":0.5}"#, 3000);
+    assert_eq!(last_room(&drain(&mut rg))["catchupAt"], 0.5);
 }
 
 #[test]

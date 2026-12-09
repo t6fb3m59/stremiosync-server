@@ -16,6 +16,7 @@ fn nothing_saved_when_nobody_is_connected() {
 #[test]
 fn a_restarted_server_takes_everyone_back_into_their_room() {
     let (old, host, guest, _) = watching_room("anyone");
+    send(&old, &host, r#"{"t":"catchupAt","catchupAt":3}"#, 4_000);
     let bytes = old.snapshot(5_000).unwrap();
     let new = Hub::new(None);
     assert_eq!(new.restore(&bytes, 20_000), Ok(1));
@@ -39,6 +40,7 @@ fn a_restarted_server_takes_everyone_back_into_their_room() {
     assert_eq!(room["hostId"], host.id, "the host stays host while away");
     assert_eq!(room["media"]["key"], "tt1");
     assert_eq!(room["members"].as_array().unwrap().len(), 2);
+    assert_eq!(room["catchupAt"], 3.0);
     let gus = room["members"]
         .as_array()
         .unwrap()

@@ -37,6 +37,8 @@ pub struct Hello {
     pub wait: Option<bool>,
     #[serde(rename = "maxDiff")]
     pub max_diff: Option<f64>,
+    #[serde(rename = "catchupAt")]
+    pub catchup_at: Option<f64>,
     /// Any JSON value, so a bad avatar is ignored instead of dropping the message.
     pub avatar: Option<Value>,
 }
@@ -137,6 +139,13 @@ pub struct MaxDiffMsg {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+pub struct CatchupAtMsg {
+    #[serde(rename = "catchupAt")]
+    pub catchup_at: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Profile {
     pub avatar: Option<Value>,
     pub name: String,
@@ -167,6 +176,7 @@ pub enum ClientMsg {
     PauseWhen(PauseWhenMsg),
     Wait(WaitMsg),
     MaxDiff(MaxDiffMsg),
+    CatchupAt(CatchupAtMsg),
     Profile(Profile),
     Promote(Promote),
     Resync(Empty),
@@ -216,6 +226,7 @@ pub struct RoomView {
     pub pause_when: PauseWhen,
     pub wait: bool,
     pub max_diff: f64,
+    pub catchup_at: f64,
     pub excused: Vec<String>,
     pub waiting: Vec<String>,
     pub host_id: String,

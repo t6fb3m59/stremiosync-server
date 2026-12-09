@@ -468,11 +468,15 @@ async fn max_time_difference_over_the_wire() {
     let addr = start("").await;
     let (mut host, w) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"H","id":"host-maxdiff","create":true,"maxDiff":5}),
+        json!({"t":"hello","v":3,"name":"H","id":"host-maxdiff","create":true,"maxDiff":5,"catchupAt":2}),
     )
     .await;
     let code = w["room"].as_str().unwrap().to_string();
-    assert_eq!(expect_room(&mut host).await["maxDiff"], 5.0);
+    let room = expect_room(&mut host).await;
+    assert_eq!(
+        (room["maxDiff"].as_f64(), room["catchupAt"].as_f64()),
+        (Some(5.0), Some(2.0))
+    );
     let (mut guest, _) = hello(
         &addr,
         json!({"t":"hello","v":3,"name":"G","id":"guest-maxdiff","room":code}),

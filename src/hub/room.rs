@@ -8,7 +8,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use super::msg::{MemberView, RoomView, ServerMsg, encode};
-use super::{Outlet, clamp_pos, short};
+use super::{DEFAULT_CATCHUP_S, Outlet, clamp_pos, short};
 use crate::auth::Key;
 
 /// Leaving this close to the end (seconds) is finishing, not dropping out.
@@ -171,6 +171,8 @@ pub(crate) struct Room {
     pub wait: bool,
     /// Seconds; 0 = off.
     pub max_diff: f64,
+    /// Seconds behind before members catch up.
+    pub catchup_at: f64,
     /// Members the room went on without; not waited for again until back within the max or re-aligned.
     pub excused: Vec<String>,
     pub hold: Option<Hold>,
@@ -211,6 +213,7 @@ impl Room {
             pause_when: PauseWhen::Anyone,
             wait: false,
             max_diff: 0.0,
+            catchup_at: DEFAULT_CATCHUP_S,
             excused: Vec::new(),
             hold: None,
             state: PlayState::new(now),
@@ -236,6 +239,7 @@ impl Room {
             pause_when: self.pause_when,
             wait: self.wait,
             max_diff: self.max_diff,
+            catchup_at: self.catchup_at,
             excused: self.excused.clone(),
             waiting: self.hold.as_ref().map(|h| h.waiting.clone()).unwrap_or_default(),
             host_id: self.host.clone(),

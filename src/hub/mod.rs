@@ -65,6 +65,7 @@ const MAX_TITLE_BYTES: usize = 200;
 const MAX_POS: f64 = 1e6;
 /// Seconds; 0 = off.
 const MAX_DIFF_S: f64 = 300.0;
+pub(crate) const DEFAULT_CATCHUP_S: f64 = 1.0;
 const MAX_REPORTED_DELAY_MS: f64 = 2_000.0;
 
 #[derive(Clone)]
@@ -344,6 +345,11 @@ fn clean_diff(d: Option<f64>) -> f64 {
         .map_or(0.0, |d| d.min(MAX_DIFF_S))
 }
 
+fn clean_catchup(d: Option<f64>) -> f64 {
+    d.filter(|d| d.is_finite() && *d > 0.0)
+        .map_or(DEFAULT_CATCHUP_S, |d| d.min(MAX_DIFF_S))
+}
+
 pub(crate) fn clamp_pos(p: f64) -> f64 {
     if p.is_finite() { p.clamp(0.0, MAX_POS) } else { 0.0 }
 }
@@ -541,6 +547,7 @@ impl Hub {
             room.pause_when = PauseWhen::parse(&hello.pause_when).unwrap_or(PauseWhen::Anyone);
             room.wait = hello.wait.unwrap_or(false);
             room.max_diff = clean_diff(hello.max_diff);
+            room.catchup_at = clean_catchup(hello.catchup_at);
             st.rooms.insert(code.clone(), room);
             debug!("room {} opened", short(&code));
             (code, None)
@@ -682,6 +689,12 @@ impl Hub {
                     }
                     room.release(now);
                     room.flush_view();
+                }
+            }
+            ClientMsg::CatchupAt(c) => {
+                if is_host {
+                    room.catchup_at = clean_catchup(c.catchup_at);
+                    room.view_changed();
                 }
             }
             ClientMsg::MaxDiff(d) => {
