@@ -24,6 +24,8 @@ const SAME_SPOT_S: f64 = 1.0;
 /// Margin added to the slowest member's delay for scheduled starts (ms).
 const START_MARGIN_MS: f64 = 30.0;
 pub const MAX_LEAD_MS: i64 = 300;
+/// The same for speed changes, which also wait for the slowest player to apply them.
+pub const MAX_RATE_LEAD_MS: i64 = 500;
 /// Assumed delay of a member that hasn't reported one (ms).
 const DEFAULT_DELAY_MS: f64 = 60.0;
 
@@ -34,6 +36,9 @@ pub struct PlayState {
     /// Server ms when `pos` was true; in the future while playing = a scheduled start.
     pub at: i64,
     pub rate: f64,
+    /// The speed until `at`, for a speed change still to come.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev: Option<f64>,
     pub seq: i64,
     /// Paused until everyone has loaded ("wait for everyone").
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -50,6 +55,7 @@ impl PlayState {
             pos: 0.0,
             at: now,
             rate: 1.0,
+            prev: None,
             seq: 0,
             hold: false,
             catchup: false,
@@ -57,8 +63,14 @@ impl PlayState {
     }
 
     pub fn expected(&self, now: i64) -> f64 {
-        if self.paused || now <= self.at {
+        if self.paused {
             return self.pos;
+        }
+        if now <= self.at {
+            // a start stays put until then; a speed change runs at the old speed
+            return self
+                .prev
+                .map_or(self.pos, |p| self.pos - (self.at - now) as f64 / 1000.0 * p);
         }
         let rate = if self.rate > 0.0 { self.rate } else { 1.0 };
         self.pos + (now - self.at) as f64 / 1000.0 * rate
@@ -135,6 +147,8 @@ pub(crate) struct Member {
     pub follow: bool,
     /// Reported one-way delay (ms).
     pub delay: Option<f64>,
+    /// Reported time their player takes to apply a new speed (ms).
+    pub rate_lag: Option<f64>,
 }
 
 /// Members the room waits for before it plays.
@@ -330,6 +344,15 @@ impl Room {
 
     /// How far ahead a play starts: the slowest member's delay plus a margin, capped. 0 alone.
     pub fn start_lead(&self) -> i64 {
+        self.lead(|_| 0.0, MAX_LEAD_MS)
+    }
+
+    /// How far ahead a speed change comes: as a start, plus the time each player takes to apply it.
+    pub fn rate_lead(&self) -> i64 {
+        self.lead(|m| m.rate_lag.unwrap_or(0.0), MAX_RATE_LEAD_MS)
+    }
+
+    fn lead(&self, extra: impl Fn(&Member) -> f64, max: i64) -> i64 {
         let watching: Vec<&Member> = self
             .members
             .values()
@@ -340,9 +363,9 @@ impl Room {
         }
         let worst = watching
             .iter()
-            .map(|m| m.delay.unwrap_or(DEFAULT_DELAY_MS))
+            .map(|m| m.delay.unwrap_or(DEFAULT_DELAY_MS) + extra(m))
             .fold(0.0_f64, f64::max);
-        ((worst + START_MARGIN_MS).ceil() as i64).min(MAX_LEAD_MS)
+        ((worst + START_MARGIN_MS).ceil() as i64).min(max)
     }
 
     // --- rules
@@ -366,6 +389,7 @@ impl Room {
         self.state.pos = clamp_pos(self.state.expected(at));
         self.state.paused = true;
         self.state.at = now;
+        self.state.prev = None;
         self.state.seq += 1;
         info!("room {}: a member dropped out, paused", short(&self.code));
         self.broadcast_state("away", (name, id), now);
@@ -405,6 +429,7 @@ impl Room {
         waiting.sort();
         self.state.pos = pos;
         self.state.at = now;
+        self.state.prev = None;
         self.state.paused = true;
         self.state.hold = true;
         self.hold = Some(Hold {
@@ -425,6 +450,7 @@ impl Room {
         self.state.hold = false;
         self.state.catchup = false;
         self.state.at = now + self.start_lead();
+        self.state.prev = None;
         self.state.seq += 1;
         self.dirty = true;
         self.broadcast_state("resume", ("", ""), now);
@@ -485,6 +511,7 @@ impl Room {
         behind.sort();
         self.state.pos = clamp_pos(self.state.expected(now));
         self.state.at = now;
+        self.state.prev = None;
         self.state.paused = true;
         self.state.hold = true;
         self.state.catchup = true;

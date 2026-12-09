@@ -120,13 +120,13 @@ pub fn watching_room(rule: &str) -> (Hub, Session, Session, mpsc::Receiver<Utf8B
     let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":2,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
+        &format!(r#"{{"t":"hello","v":3,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
         0,
     );
     let (guest, rg) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":2,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+            r#"{{"t":"hello","v":3,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
             host.code
         ),
         0,

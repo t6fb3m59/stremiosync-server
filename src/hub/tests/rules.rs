@@ -62,7 +62,7 @@ fn dropping_out_by_going_silent_or_leaving() {
     let (hub, host, guest, _rg) = watching_room("anyone");
     let (_o, mut ro) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"oooooooo"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"oooooooo"}}"#, host.code),
         2000,
     );
     drain(&mut ro);
@@ -116,7 +116,7 @@ fn people_who_never_watched_dont_pause_anything() {
     // someone joins and leaves without ever opening the stream
     let (late, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"nnnnnnnn"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"nnnnnnnn"}}"#, host.code),
         2000,
     );
     send(&hub, &late, r#"{"t":"status","key":"","inPlayer":false}"#, 2500);
@@ -192,7 +192,7 @@ fn waiting_only_for_who_needs_to_load() {
     let (late, mut rn) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":2,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
+            r#"{{"t":"hello","v":3,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
             host.code
         ),
         3600,
@@ -232,7 +232,7 @@ fn someone_opening_the_title_is_waited_for_even_if_their_first_status_looks_load
     let (late, _) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":2,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
+            r#"{{"t":"hello","v":3,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
             host.code
         ),
         3000,
@@ -620,7 +620,7 @@ fn pausing_during_a_catch_up_wait_ends_it() {
 fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
     // alone, "wait for everyone" on: skip while paused, load there, then play: it plays at once
     let hub = Hub::new(None);
-    let (s, mut r) = join(&hub, r#"{"t":"hello","v":2,"create":true,"wait":true}"#, 0);
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":3,"create":true,"wait":true}"#, 0);
     send(
         &hub,
         &s,
@@ -651,7 +651,7 @@ fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
     // with a guest: one who is at the spot with it loaded isn't waited for; one still loading it is
     let (g, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"gggggggg"}}"#, s.code),
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"gggggggg"}}"#, s.code),
         500,
     );
     send(&hub, &s, r#"{"t":"pause","pos":390,"at":1000}"#, 1000);
@@ -812,7 +812,7 @@ fn a_wait_after_a_paused_skip_has_a_time_limit() {
 #[test]
 fn alone_the_room_waits_only_for_your_own_loading() {
     let hub = Hub::new(None);
-    let (s, mut r) = join(&hub, r#"{"t":"hello","v":2,"create":true,"wait":true,"maxDiff":5}"#, 0);
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":3,"create":true,"wait":true,"maxDiff":5}"#, 0);
     send(
         &hub,
         &s,
@@ -855,10 +855,10 @@ fn alone_the_room_waits_only_for_your_own_loading() {
 #[test]
 fn a_skip_during_a_wait_keeps_waiting_for_whoever_is_picking_a_source() {
     let hub = Hub::new(None);
-    let (h, mut rh) = join(&hub, r#"{"t":"hello","v":2,"create":true,"wait":true}"#, 0);
+    let (h, mut rh) = join(&hub, r#"{"t":"hello","v":3,"create":true,"wait":true}"#, 0);
     let (g, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":2,"room":"{}","id":"gggggggg"}}"#, h.code),
+        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"gggggggg"}}"#, h.code),
         0,
     );
     send(

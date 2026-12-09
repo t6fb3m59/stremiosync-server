@@ -99,6 +99,8 @@ pub struct Status {
     pub c: Option<f64>,
     /// One-way delay estimate in ms.
     pub d: Option<f64>,
+    /// How long the player takes to apply a new speed (ms).
+    pub sl: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]

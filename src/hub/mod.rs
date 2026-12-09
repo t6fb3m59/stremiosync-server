@@ -20,9 +20,9 @@ pub use crate::clock::now_ms;
 pub use msg::Invite;
 use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
 use room::{FINISHED_S, Member, Room};
-pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, Media, Mode, PauseWhen, PlayState};
+pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, MAX_RATE_LEAD_MS, Media, Mode, PauseWhen, PlayState};
 
-pub const PROTO_VERSION: u32 = 2;
+pub const PROTO_VERSION: u32 = 3;
 
 /// Server limits; 0 means no limit.
 #[derive(Clone, Copy, Debug)]
@@ -607,6 +607,7 @@ impl Hub {
                         cant: false,
                         follow: false,
                         delay: None,
+                        rate_lag: None,
                     },
                 );
             }
@@ -703,6 +704,7 @@ impl Hub {
                         pos: clamp_pos(md.pos),
                         at,
                         rate: 1.0,
+                        prev: None,
                         seq: room.state.seq + 1,
                         hold: false,
                         catchup: false,
@@ -759,6 +761,12 @@ impl Hub {
                     .filter(|d| d.is_finite() && *d >= 0.0 && *d <= MAX_REPORTED_DELAY_MS)
                 {
                     m.delay = Some(d);
+                }
+                if let Some(l) = st_msg
+                    .sl
+                    .filter(|l| l.is_finite() && *l >= 0.0 && *l <= MAX_REPORTED_DELAY_MS)
+                {
+                    m.rate_lag = Some(l);
                 }
                 // at the end of their title a player may report 0: finished isn't behind
                 let finished = m.dur > 0.0 && room.state.expected(at) >= m.dur - FINISHED_S;
@@ -948,6 +956,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
     } else {
         client_time(p.at, now)
     };
+    room.state.prev = None;
     room.state.seq += 1;
     room.note_jump(&old, now);
     // their last status may predate a skip
@@ -973,18 +982,26 @@ fn valid_rate(r: f64) -> Option<f64> {
     (r.is_finite() && (RATE_MIN..=RATE_MAX).contains(&r)).then_some(r)
 }
 
-/// A new speed: playing, the room continues from where it was at the old speed.
+/// A new speed. Playing, it's scheduled like a start, so everyone changes together: the room runs at the old speed
+/// until then and goes on from there at the new one.
 fn set_rate(room: &mut Room, p: msg::Playback, id: &str, who: &str, now: i64) {
     let Some(rate) = valid_rate(p.rate) else { return };
-    if room.state.paused {
-        room.state.rate = rate;
-    } else {
-        let at = client_time(p.at, now);
-        // by the old speed, not the client's position
-        room.state.pos = clamp_pos(room.state.expected(at));
+    let old = room.state;
+    let start_to_come = now < old.at && old.prev.is_none();
+    if !old.paused && !start_to_come {
+        let at = now + room.rate_lead();
+        // a change still to come is replaced: until it would have come, its old speed
+        let before = if at <= old.at {
+            old.prev.unwrap_or(old.rate)
+        } else {
+            old.rate
+        };
+        room.state.pos = clamp_pos(old.expected(at));
         room.state.at = at;
-        room.state.rate = rate;
+        room.state.prev = (at > now).then_some(before);
     }
+    // paused, or a start still to come: it starts at the new speed
+    room.state.rate = rate;
     room.state.seq += 1;
     room.broadcast_state("rate", (who, id), now);
 }

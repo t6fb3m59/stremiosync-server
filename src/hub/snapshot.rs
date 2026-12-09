@@ -218,6 +218,8 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
             pos: s.pos,
             at: s.at,
             rate: s.rate,
+            // a speed change still to come when saved has long come by the restart
+            prev: None,
             seq: s.seq,
             hold: s.held,
             catchup: s.catchup,
@@ -256,6 +258,8 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     cant: false,
                     follow: false,
                     delay: m.delay,
+                    // reported again with their next status
+                    rate_lag: None,
                 };
                 (id, member)
             })
