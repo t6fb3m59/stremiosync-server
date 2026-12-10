@@ -3,24 +3,26 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::debug;
 
 use super::msg::{MemberView, RoomView, ServerMsg, encode};
-use super::{DEFAULT_CATCHUP_S, Outlet, clamp_pos, short};
+use super::{DEFAULT_AHEAD_S, DEFAULT_CATCHUP_S, Outlet, clamp_pos, short};
 use crate::auth::Key;
 
 /// Leaving this close to the end (seconds) is finishing, not dropping out.
 pub const FINISHED_S: f64 = 10.0;
-/// "Wait for everyone" starts without stragglers after this (ms).
+/// A wait starts without stragglers after this (ms).
 pub const HOLD_MAX_MS: i64 = 30_000;
 /// ... or this, while someone is still picking a source (ms).
 pub const HOLD_PICK_MAX_MS: i64 = 5 * 60_000;
-/// In a room that doesn't wait, a skip starts at most this long after the skipper has loaded (ms).
+/// In a room that doesn't wait, a play starts at most this long after whoever pressed it has loaded (ms).
 pub const SKIP_HOLD_MS: i64 = 500;
 /// Statuses this soon after a state change aren't judged for "max time difference" (ms).
 pub const DIFF_SETTLE_MS: i64 = 1_500;
+/// With "remember the host", an Only-the-host room drops its title after the host has been gone this long (ms).
+pub const HOST_GONE_DROP_MS: i64 = 5 * 60_000;
 /// Seconds.
 const SAME_SPOT_S: f64 = 1.0;
 /// Margin added to the slowest member's delay for scheduled starts (ms).
@@ -48,7 +50,7 @@ pub struct PlayState {
     /// Waiting for someone behind to catch up ("max time difference").
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub catchup: bool,
-    /// A skip's short hold in a room that doesn't wait: nobody is shown a wait.
+    /// A short hold in a room that doesn't wait: nobody is shown a wait.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub brief: bool,
 }
@@ -116,6 +118,36 @@ impl PauseWhen {
     }
 }
 
+/// Whose loading the room waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wait {
+    Everyone,
+    Host,
+    Off,
+}
+
+impl Wait {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "everyone" => Some(Self::Everyone),
+            "host" => Some(Self::Host),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
+/// Why a member won't follow the room's title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cant {
+    /// None of their add-ons can open it.
+    Open,
+    /// Their player failed the stream.
+    Play,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -152,8 +184,8 @@ pub(crate) struct Member {
     pub ready_seq: i64,
     /// On the title page, picking a source.
     pub picking: bool,
-    /// Can't open the room's title: never waited for.
-    pub cant: bool,
+    /// Can't follow the room's title: never waited for.
+    pub cant: Option<Cant>,
     /// On their way to the room's titles: a new title waits for them.
     pub follow: bool,
     /// Reported one-way delay (ms).
@@ -172,7 +204,7 @@ pub(crate) struct Hold {
     pub since: i64,
     /// A catch-up wait: no time limit, nobody else joins it.
     pub catchup: bool,
-    /// A skip in a room that doesn't wait: held only until shortly after this member (who skipped) has loaded.
+    /// In a room that doesn't wait: held only until shortly after this member (who pressed) has loaded.
     pub skipper: Option<String>,
 }
 
@@ -185,11 +217,15 @@ pub(crate) struct Room {
     pub host: String,
     pub mode: Mode,
     pub pause_when: PauseWhen,
-    pub wait: bool,
+    pub wait: Wait,
     /// Seconds; 0 = off.
     pub max_diff: f64,
     /// Seconds behind before members catch up.
     pub catchup_at: f64,
+    /// Seconds ahead before members slow down.
+    pub ahead_at: f64,
+    /// Nobody takes over from a host who's gone.
+    pub remember_host: bool,
     /// Members the room went on without; not waited for again until back within the max or re-aligned.
     pub excused: Vec<String>,
     pub hold: Option<Hold>,
@@ -230,9 +266,11 @@ impl Room {
             host,
             mode: Mode::Shared,
             pause_when: PauseWhen::Anyone,
-            wait: false,
+            wait: Wait::Off,
             max_diff: 0.0,
             catchup_at: DEFAULT_CATCHUP_S,
+            ahead_at: DEFAULT_AHEAD_S,
+            remember_host: false,
             excused: Vec::new(),
             hold: None,
             state: PlayState::new(now),
@@ -260,6 +298,10 @@ impl Room {
             wait: self.wait,
             max_diff: self.max_diff,
             catchup_at: self.catchup_at,
+            ahead_at: self.ahead_at,
+            remember_host: self.remember_host,
+            host_gone: self.host_gone_since,
+            drop_at: self.drop_at(),
             excused: self.excused.clone(),
             waiting: self.hold.as_ref().map(|h| h.waiting.clone()).unwrap_or_default(),
             host_id: self.host.clone(),
@@ -415,7 +457,7 @@ impl Room {
             PauseWhen::Off => false,
             PauseWhen::Host => id == self.host,
             PauseWhen::Anyone => true,
-        };
+        } || (id == self.host && self.host_kept());
         if !covered || (self.state.paused && !self.state.brief) || self.media.key.is_empty() {
             return;
         }
@@ -446,30 +488,35 @@ impl Room {
         }
     }
 
-    /// "Wait for everyone": hold the new play until everyone has loaded. `fresh`: a new title.
-    /// Alone, the room always waits for your own player, so loading doesn't leave you behind.
-    /// A play from a pause always waits for whoever is still loading the spot.
-    /// Otherwise a skip (`skipper`) holds briefly, so those who load in time start together.
+    /// Holds a new play until those it waits for have loaded. `fresh`: a new title, announced by `presser` once their
+    /// player had started it (so they've loaded it). `presser`: who started the play.
+    /// "Everyone" waits for everyone, "Only the host" for the host; otherwise the room holds briefly for the presser,
+    /// so those who load in time start together. Alone, the room always waits for your own player.
     /// Returns whether the room holds.
-    pub fn begin_hold(&mut self, old: &PlayState, fresh: bool, skipper: Option<&str>, now: i64) -> bool {
-        let alone = self.members.len() <= 1;
-        let from_pause = old.paused && !fresh;
-        let full = self.wait || alone || from_pause;
-        if self.state.paused || !(full || skipper.is_some()) {
+    pub fn begin_hold(&mut self, old: &PlayState, fresh: bool, presser: Option<&str>, now: i64) -> bool {
+        if self.state.paused {
             return false;
         }
+        let full = self.wait == Wait::Everyone || self.members.len() <= 1;
         let pos = clamp_pos(self.state.expected(now));
         let same_spot = !fresh && (pos - old.expected(now)).abs() < SAME_SPOT_S;
         let mut waiting: Vec<(u64, String)> = self
             .members
             .values()
             // a new title waits for everyone in a player or following; otherwise those watching. Pickers too.
-            .filter(|m| (m.picking || if fresh { m.in_player || m.follow } else { m.watching }) && !m.cant)
+            .filter(|m| (m.picking || if fresh { m.in_player || m.follow } else { m.watching }) && m.cant.is_none())
             // a play where the room already was doesn't wait for those loaded there
             .filter(|m| !(same_spot && (m.ready_seq == old.seq || m.loaded_at_spot(self.moved_seq))))
+            .filter(|m| !(fresh && presser == Some(m.id.as_str())))
             .map(|m| (m.order, m.id.clone()))
             .collect();
-        if waiting.is_empty() {
+        let host_only = !full && self.wait == Wait::Host && waiting.iter().any(|(_, id)| *id == self.host);
+        if host_only {
+            waiting.retain(|(_, id)| *id == self.host);
+        }
+        let brief = !full && !host_only;
+        // a brief hold is only for someone who pressed and hasn't loaded yet
+        if waiting.is_empty() || (brief && !presser.is_some_and(|p| waiting.iter().any(|(_, id)| id == p))) {
             return false;
         }
         waiting.sort();
@@ -478,12 +525,12 @@ impl Room {
         self.state.prev = None;
         self.state.paused = true;
         self.state.hold = true;
-        self.state.brief = !full;
+        self.state.brief = brief;
         self.hold = Some(Hold {
             waiting: waiting.into_iter().map(|(_, id)| id).collect(),
             since: now,
             catchup: false,
-            skipper: if full { None } else { skipper.map(str::to_string) },
+            skipper: if brief { presser.map(str::to_string) } else { None },
         });
         self.dirty = true;
         true
@@ -517,7 +564,7 @@ impl Room {
         h.waiting.retain(|id| {
             members
                 .get(id)
-                .is_some_and(|m| (m.in_player || m.picking || m.follow) && !m.cant && m.ready_seq != seq)
+                .is_some_and(|m| (m.in_player || m.picking || m.follow) && m.cant.is_none() && m.ready_seq != seq)
         });
         if h.waiting.len() != before {
             self.dirty = true;
@@ -535,7 +582,7 @@ impl Room {
         } else if let Some(s) = &h.skipper
             && !h.waiting.contains(s)
         {
-            // the skipper has loaded: start shortly, with whoever has loaded by then
+            // the presser has loaded: start shortly, with whoever has loaded by then
             let at = now + self.start_lead().max(SKIP_HOLD_MS);
             self.release_at(now, at);
         }
@@ -589,11 +636,17 @@ impl Room {
         self.broadcast_state("catchup", (name, id), now);
     }
 
-    /// During a wait, a latecomer (picking a source, or arriving unloaded) is waited for too.
+    /// During a wait, a latecomer (picking a source, or arriving unloaded) is waited for too, if the rule covers them.
     pub fn join_hold(&mut self, id: &str, eligible: bool, ready_seq: i64) {
         let seq = self.state.seq;
+        let covered = match self.wait {
+            Wait::Everyone => true,
+            Wait::Host => id == self.host,
+            Wait::Off => false,
+        };
         if let Some(h) = &mut self.hold
             && !h.catchup
+            && (covered || h.skipper.is_some() || self.members.len() <= 1)
             && eligible
             && ready_seq != seq
             && !h.waiting.iter().any(|w| w == id)
@@ -603,9 +656,14 @@ impl Room {
         }
     }
 
-    /// Someone started watching mid-play: with "wait for everyone", wait for them to load.
+    /// Someone started watching mid-play: wait for them to load, if the rule covers them.
     pub fn hold_for_newcomer(&mut self, (name, id): (&str, &str), now: i64) {
-        if !self.wait || self.state.paused || self.hold.is_some() {
+        let covered = match self.wait {
+            Wait::Everyone => true,
+            Wait::Host => id == self.host,
+            Wait::Off => false,
+        };
+        if !covered || self.state.paused || self.hold.is_some() {
             return;
         }
         let old = self.state;
@@ -620,9 +678,10 @@ impl Room {
         }
     }
 
-    /// Makes host the longest-present member after the grace period (or at once if there's no host).
+    /// Makes host the longest-present member after the grace period (or at once if there's no host),
+    /// unless the room remembers its host.
     pub fn fix_host(&mut self, now: i64, grace: i64) -> bool {
-        if self.members.is_empty() || self.members.contains_key(&self.host) {
+        if self.members.is_empty() || self.members.contains_key(&self.host) || self.remember_host {
             return false;
         }
         if let Some(since) = self.host_gone_since
@@ -648,7 +707,8 @@ impl Room {
             short(&self.code),
             self.members.len()
         );
-        if gone.watching {
+        // a remembered host nobody else can stand in for pauses the room, wherever they were
+        if gone.watching || (id == self.host && self.host_kept()) {
             self.dropout(id, &gone.name, gone.last_seen, now, gone.dur);
         }
         self.check_hold(now);
@@ -659,5 +719,42 @@ impl Room {
             self.empty_since = Some(now);
         }
         self.view_changed();
+    }
+
+    /// "Remember the host" in an Only-the-host room: without the host, nobody can control playback.
+    pub fn host_kept(&self) -> bool {
+        self.remember_host && self.mode == Mode::Host
+    }
+
+    /// When the room drops its title if the host stays gone.
+    pub fn drop_at(&self) -> Option<i64> {
+        let since = self.host_gone_since?;
+        (self.host_kept() && !self.media.key.is_empty() && !self.members.contains_key(&self.host))
+            .then_some(since + HOST_GONE_DROP_MS)
+    }
+
+    /// The host has been gone too long: the room no longer has a title, and everyone's player is their own.
+    pub fn drop_title(&mut self, now: i64) {
+        if self.drop_at().is_none_or(|at| now < at) {
+            return;
+        }
+        self.media = Media::default();
+        self.hold = None;
+        self.excused.clear();
+        self.state = PlayState {
+            seq: self.state.seq + 1,
+            ..PlayState::new(now)
+        };
+        self.moved_seq = self.state.seq;
+        for m in self.members.values_mut() {
+            m.watching = false;
+            m.dur = 0.0;
+        }
+        self.dirty = true;
+        debug!(
+            "room {}: the host stayed away, the room dropped its title",
+            short(&self.code)
+        );
+        self.broadcast_state("end", ("", ""), now);
     }
 }

@@ -46,7 +46,27 @@ async fn connect(addr: &str, origin: &str) -> Result<Ws, tokio_tungstenite::tung
 }
 
 async fn send(ws: &mut Ws, v: Value) {
-    ws.send(Message::Text(v.to_string().into())).await.unwrap();
+    ws.send(Message::Text(fill(v).to_string().into())).await.unwrap();
+}
+
+/// Adds the required fields a test leaves out: a new room's rules, and a status's delays (as if unmeasured).
+fn fill(mut v: Value) -> Value {
+    let defaults = match v["t"].as_str() {
+        Some("hello") if v["create"] == true => json!({
+            "mode": "shared", "pauseWhen": "anyone", "wait": "off", "maxDiff": 0,
+            "catchupAt": 0.75, "aheadAt": 0.25, "rememberHost": false,
+        }),
+        Some("status") => json!({
+            "key": "", "inPlayer": false, "paused": false, "buf": false, "pos": 0, "dur": 0,
+            "d": 60, "sl": 0, "pl": 0, "hl": 0,
+        }),
+        _ => return v,
+    };
+    let m = v.as_object_mut().unwrap();
+    for (k, d) in defaults.as_object().unwrap() {
+        m.entry(k.clone()).or_insert_with(|| d.clone());
+    }
+    v
 }
 
 /// The next message matching `pred`, skipping others.
@@ -250,13 +270,13 @@ async fn join_errors() {
     let addr = start("pw").await;
     // no proof: told a password is needed
     let (mut ws, _) = open(&addr).await;
-    send(&mut ws, json!({"t":"hello","v":3,"create":true})).await;
+    send(&mut ws, json!({"t":"hello","v":4,"create":true})).await;
     assert_eq!(expect(&mut ws, "error").await["code"], "password");
     // a wrong password
     let (mut ws, hi) = open(&addr).await;
     send(
         &mut ws,
-        json!({"t":"hello","v":3,"create":true,"auth":prove(&hi, "nope", "client-nonce-01").0}),
+        json!({"t":"hello","v":4,"create":true,"auth":prove(&hi, "nope", "client-nonce-01").0}),
     )
     .await;
     assert_eq!(expect(&mut ws, "error").await["code"], "password");
@@ -265,7 +285,7 @@ async fn join_errors() {
     let (mut ws, _) = open(&addr).await;
     send(
         &mut ws,
-        json!({"t":"hello","v":3,"create":true,"auth":prove(&old_hi, "pw", "client-nonce-01").0}),
+        json!({"t":"hello","v":4,"create":true,"auth":prove(&old_hi, "pw", "client-nonce-01").0}),
     )
     .await;
     assert_eq!(expect(&mut ws, "error").await["code"], "password");
@@ -273,7 +293,7 @@ async fn join_errors() {
     let (mut ws, hi) = open(&addr).await;
     send(
         &mut ws,
-        json!({"t":"hello","v":3,"room":"","auth":prove(&hi, "pw", "client-nonce-01").0}),
+        json!({"t":"hello","v":4,"room":"","auth":prove(&hi, "pw", "client-nonce-01").0}),
     )
     .await;
     assert_eq!(expect(&mut ws, "error").await["code"], "noroom");
@@ -286,14 +306,14 @@ async fn join_errors() {
 #[tokio::test]
 async fn a_sniffed_join_gets_nobody_in() {
     let addr = start("").await;
-    let (_host, w) = hello(&addr, json!({"t":"hello","v":3,"id":"host-0001","create":true})).await;
+    let (_host, w) = hello(&addr, json!({"t":"hello","v":4,"id":"host-0001","create":true})).await;
     let tag = w["room"].as_str().unwrap();
     let code = code_of(tag).unwrap();
     assert!(!w.to_string().contains(&code), "the server never says the code");
     // what someone watching a guest join would see: the tag and a proof for that connection
     let (mut guest, hi) = open(&addr).await;
     let seen =
-        json!({"t":"hello","v":3,"id":"guest-0001","room":tag,"roomAuth":prove_room(&hi, &code, "client-nonce-03").0});
+        json!({"t":"hello","v":4,"id":"guest-0001","room":tag,"roomAuth":prove_room(&hi, &code, "client-nonce-03").0});
     assert!(!seen.to_string().contains(&code), "nor does the client");
     send(&mut guest, seen.clone()).await;
     expect(&mut guest, "welcome").await;
@@ -308,7 +328,7 @@ async fn a_sniffed_join_gets_nobody_in() {
 #[tokio::test]
 async fn behind_a_proxy_each_viewer_has_their_own_guess_limit() {
     let addr = start("").await;
-    let (_host, w) = hello(&addr, json!({"t":"hello","v":3,"id":"host-0001","create":true})).await;
+    let (_host, w) = hello(&addr, json!({"t":"hello","v":4,"id":"host-0001","create":true})).await;
     let tag = w["room"].as_str().unwrap().to_string();
     let code = code_of(&tag).unwrap();
     // as a proxy forwards them: whatever a client wrote, then the address the proxy saw
@@ -327,7 +347,7 @@ async fn behind_a_proxy_each_viewer_has_their_own_guess_limit() {
         async move {
             let (mut ws, _) = connect_async(req).await.unwrap();
             let hi = expect(&mut ws, "hi").await;
-            let mut v = json!({"t":"hello","v":3,"room":tag});
+            let mut v = json!({"t":"hello","v":4,"room":tag});
             if let Some(c) = code {
                 v["roomAuth"] = prove_room(&hi, &c, "client-nonce-04").0;
             }
@@ -350,7 +370,7 @@ async fn create_join_and_sync() {
     let addr = start("pw").await;
     let (mut host, w) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"Host","id":"host-0001","create":true,"mode":"host"}),
+        json!({"t":"hello","v":4,"name":"Host","id":"host-0001","create":true,"mode":"host"}),
     )
     .await;
     let code = w["room"].as_str().unwrap().to_string();
@@ -362,7 +382,7 @@ async fn create_join_and_sync() {
 
     let (mut guest, gw) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"Guest","id":"guest-001","room":code}),
+        json!({"t":"hello","v":4,"name":"Guest","id":"guest-001","room":code}),
     )
     .await;
     assert_eq!(gw["room"], code.as_str());
@@ -398,7 +418,7 @@ async fn create_join_and_sync() {
 #[tokio::test]
 async fn clock_checks_are_answered_at_once_with_the_servers_times() {
     let addr = start("").await;
-    let (mut ws, _) = hello(&addr, json!({"t":"hello","v":3,"id":"clock-001","create":true})).await;
+    let (mut ws, _) = hello(&addr, json!({"t":"hello","v":4,"id":"clock-001","create":true})).await;
     for kind in ["ping", "status"] {
         let before = now();
         send(&mut ws, json!({"t":kind,"c":12.5})).await;
@@ -422,21 +442,21 @@ async fn a_reconnect_keeps_the_slot_and_bye_leaves_at_once() {
     let addr = start("").await;
     let (mut host, w) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"H","id":"secret-host","create":true}),
+        json!({"t":"hello","v":4,"name":"H","id":"secret-host","create":true}),
     )
     .await;
     let code = w["room"].as_str().unwrap().to_string();
     let host_id = w["you"].as_str().unwrap().to_string();
 
     // a guest who copies the host's public id gets their own slot
-    let (mut imp, iw) = hello(&addr, json!({"t":"hello","v":3,"name":"I","id":host_id,"room":code})).await;
+    let (mut imp, iw) = hello(&addr, json!({"t":"hello","v":4,"name":"I","id":host_id,"room":code})).await;
     assert_ne!(iw["you"], host_id.as_str());
     assert_eq!(expect_room(&mut host).await["hostId"], host_id.as_str());
 
     // the real host reconnecting with its secret takes over its slot; the old socket closes
     let (_host2, w2) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"H","id":"secret-host","room":code}),
+        json!({"t":"hello","v":4,"name":"H","id":"secret-host","room":code}),
     )
     .await;
     assert_eq!(w2["you"], host_id.as_str());
@@ -455,7 +475,7 @@ async fn a_reconnect_keeps_the_slot_and_bye_leaves_at_once() {
     send(&mut imp, json!({"t":"bye"})).await;
     let (mut watcher, _) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"W","id":"watcher-01","room":code}),
+        json!({"t":"hello","v":4,"name":"W","id":"watcher-01","room":code}),
     )
     .await;
     let view = expect_room(&mut watcher).await;
@@ -473,7 +493,7 @@ async fn max_time_difference_over_the_wire() {
     let addr = start("").await;
     let (mut host, w) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"H","id":"host-maxdiff","create":true,"maxDiff":5,"catchupAt":2}),
+        json!({"t":"hello","v":4,"name":"H","id":"host-maxdiff","create":true,"maxDiff":5,"catchupAt":2}),
     )
     .await;
     let code = w["room"].as_str().unwrap().to_string();
@@ -484,7 +504,7 @@ async fn max_time_difference_over_the_wire() {
     );
     let (mut guest, _) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"G","id":"guest-maxdiff","room":code}),
+        json!({"t":"hello","v":4,"name":"G","id":"guest-maxdiff","room":code}),
     )
     .await;
     send(
@@ -537,7 +557,7 @@ async fn a_flood_of_messages_closes_the_connection_but_normal_traffic_does_not()
     let addr = start("").await;
     let (mut calm, _) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"C","id":"calm-0001","create":true}),
+        json!({"t":"hello","v":4,"name":"C","id":"calm-0001","create":true}),
     )
     .await;
     // a status a second and a burst of clock checks: well within the limit
@@ -552,7 +572,7 @@ async fn a_flood_of_messages_closes_the_connection_but_normal_traffic_does_not()
 
     let (mut flood, _) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"F","id":"flood-001","create":true}),
+        json!({"t":"hello","v":4,"name":"F","id":"flood-001","create":true}),
     )
     .await;
     for _ in 0..200 {
@@ -586,7 +606,7 @@ async fn messages_up_to_64_kib_get_through_and_bigger_ones_close_the_connection(
     let addr = start("").await;
     let (mut ws, _) = hello(
         &addr,
-        json!({"t":"hello","v":3,"name":"B","id":"big-00001","create":true}),
+        json!({"t":"hello","v":4,"name":"B","id":"big-00001","create":true}),
     )
     .await;
     // unknown fields are ignored: padding makes a ~60 KiB ping

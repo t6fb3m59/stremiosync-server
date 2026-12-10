@@ -6,7 +6,7 @@ use axum::extract::ws::Utf8Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::room::{Media, Mode, PauseWhen, PlayState};
+use super::room::{Cant, Media, Mode, PauseWhen, PlayState, Wait};
 
 /// First message: joins (`room`) or creates (`create`) a room.
 #[derive(Debug, Default, Deserialize)]
@@ -31,14 +31,19 @@ pub struct Hello {
     pub client: Option<[u8; 16]>,
     pub room: String,
     pub create: bool,
-    pub mode: String,
+    /// Creating: the room's rules, all of them required.
+    pub mode: Option<String>,
     #[serde(rename = "pauseWhen")]
-    pub pause_when: String,
-    pub wait: Option<bool>,
+    pub pause_when: Option<String>,
+    pub wait: Option<String>,
     #[serde(rename = "maxDiff")]
     pub max_diff: Option<f64>,
     #[serde(rename = "catchupAt")]
     pub catchup_at: Option<f64>,
+    #[serde(rename = "aheadAt")]
+    pub ahead_at: Option<f64>,
+    #[serde(rename = "rememberHost")]
+    pub remember_host: Option<bool>,
     /// Any JSON value, so a bad avatar is ignored instead of dropping the message.
     pub avatar: Option<Value>,
 }
@@ -90,8 +95,7 @@ pub struct MediaMsg {
 }
 
 /// What a member's player is doing, every second; carries a clock check.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Deserialize)]
 pub struct Status {
     pub key: String,
     #[serde(rename = "inPlayer")]
@@ -99,25 +103,31 @@ pub struct Status {
     pub paused: bool,
     pub buf: bool,
     pub pos: f64,
+    #[serde(default)]
     pub at: f64,
     /// Seconds; 0 = unknown.
     pub dur: f64,
     /// The state `seq` the player is loaded and in place for.
+    #[serde(default)]
     pub rdy: Option<i64>,
+    #[serde(default)]
     pub pick: bool,
-    /// Can't open the room's title (none of their add-ons knows it): not waited for.
-    pub cant: bool,
+    /// Can't follow the room's title: never waited for.
+    #[serde(default)]
+    pub cant: Option<Cant>,
     /// On their way to the room's titles: a new title waits for them.
+    #[serde(default)]
     pub follow: bool,
+    #[serde(default)]
     pub c: Option<f64>,
     /// One-way delay estimate in ms.
-    pub d: Option<f64>,
+    pub d: f64,
     /// How long the player takes to apply a new speed (ms).
-    pub sl: Option<f64>,
+    pub sl: f64,
     /// How long the player takes to start playing (ms).
-    pub pl: Option<f64>,
+    pub pl: f64,
     /// How long the player takes to stop (ms).
-    pub hl: Option<f64>,
+    pub hl: f64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -142,7 +152,7 @@ pub struct PauseWhenMsg {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct WaitMsg {
-    pub wait: Option<bool>,
+    pub wait: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -157,6 +167,20 @@ pub struct MaxDiffMsg {
 pub struct CatchupAtMsg {
     #[serde(rename = "catchupAt")]
     pub catchup_at: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AheadAtMsg {
+    #[serde(rename = "aheadAt")]
+    pub ahead_at: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RememberHostMsg {
+    #[serde(rename = "rememberHost")]
+    pub remember_host: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -192,6 +216,8 @@ pub enum ClientMsg {
     Wait(WaitMsg),
     MaxDiff(MaxDiffMsg),
     CatchupAt(CatchupAtMsg),
+    AheadAt(AheadAtMsg),
+    RememberHost(RememberHostMsg),
     Profile(Profile),
     Promote(Promote),
     Resync(Empty),
@@ -220,7 +246,8 @@ pub struct MemberView {
     pub host: bool,
     pub in_player: bool,
     pub pick: bool,
-    pub cant: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cant: Option<Cant>,
     pub paused: bool,
     pub buf: bool,
     /// On the room's title.
@@ -239,9 +266,17 @@ pub struct RoomView {
     pub code: String,
     pub mode: Mode,
     pub pause_when: PauseWhen,
-    pub wait: bool,
+    pub wait: Wait,
     pub max_diff: f64,
     pub catchup_at: f64,
+    pub ahead_at: f64,
+    pub remember_host: bool,
+    /// Server ms: since when the host has been gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_gone: Option<i64>,
+    /// Server ms: when the room drops its title unless the host is back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_at: Option<i64>,
     pub excused: Vec<String>,
     pub waiting: Vec<String>,
     pub host_id: String,

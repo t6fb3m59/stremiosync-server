@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::room::{Hold, Media, Member, Mode, PauseWhen, PlayState, Room};
+use super::room::{Hold, Media, Member, Mode, PauseWhen, PlayState, Room, Wait};
 use super::{Outlet, PROTO_VERSION};
 
 /// "StremioSync snapshot", then the format version and the protocol version the rooms were made with.
@@ -34,9 +34,11 @@ pub(super) struct SRoom<'a> {
     host: Id,
     host_mode: bool,
     pause_when: u8,
-    wait: bool,
+    wait: u8,
     max_diff: f64,
     catchup_at: f64,
+    ahead_at: f64,
+    remember_host: bool,
     excused: Vec<Id>,
     hold: Option<SHold>,
     paused: bool,
@@ -152,9 +154,15 @@ fn save_room(r: &Room) -> SRoom<'_> {
             PauseWhen::Host => 1,
             PauseWhen::Anyone => 2,
         },
-        wait: r.wait,
+        wait: match r.wait {
+            Wait::Off => 0,
+            Wait::Host => 1,
+            Wait::Everyone => 2,
+        },
         max_diff: r.max_diff,
         catchup_at: r.catchup_at,
+        ahead_at: r.ahead_at,
+        remember_host: r.remember_host,
         excused: r.excused.iter().map(|e| id(e)).collect(),
         hold: r.hold.as_ref().map(|h| SHold {
             waiting: h.waiting.iter().map(|w| id(w)).collect(),
@@ -212,9 +220,15 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
             2 => PauseWhen::Anyone,
             _ => PauseWhen::Off,
         },
-        wait: s.wait,
+        wait: match s.wait {
+            1 => Wait::Host,
+            2 => Wait::Everyone,
+            _ => Wait::Off,
+        },
         max_diff: s.max_diff,
         catchup_at: s.catchup_at,
+        ahead_at: s.ahead_at,
+        remember_host: s.remember_host,
         excused: s.excused.iter().map(|e| unid(e)).collect(),
         hold: s.hold.map(|h| Hold {
             waiting: h.waiting.iter().map(|w| unid(w)).collect(),
@@ -265,7 +279,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     dur: m.dur,
                     ready_seq: m.ready_seq,
                     picking: m.picking,
-                    cant: false,
+                    cant: None,
                     follow: false,
                     delay: m.delay,
                     // reported again with their next status

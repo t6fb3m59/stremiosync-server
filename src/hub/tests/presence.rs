@@ -9,7 +9,7 @@ fn a_reconnect_within_the_grace_goes_unnoticed() {
     let (hub, host, guest, mut rg) = watching_room("anyone");
     let (_h2, mut rh) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
         1000,
     );
     drain(&mut rh);
@@ -21,7 +21,7 @@ fn a_reconnect_within_the_grace_goes_unnoticed() {
     let (again, _) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":3,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+            r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
             host.code
         ),
         3000,
@@ -49,7 +49,7 @@ fn gone_after_the_grace() {
     let (hub, host, guest, _rg) = watching_room("anyone");
     let (_h2, mut rh) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
         1000,
     );
     drain(&mut rh);
@@ -99,7 +99,7 @@ fn leaving_on_purpose_takes_effect_at_once() {
     let (hub, host, guest, _rg) = watching_room("off");
     let (_h2, mut rh) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
         1000,
     );
     drain(&mut rh);
@@ -128,7 +128,7 @@ fn a_server_stall_isnt_anyones_silence() {
     let (hub, host, _guest, _rg) = watching_room("anyone");
     let (_h2, mut rh) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":3,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"xxxxxxxx"}}"#, host.code),
         1000,
     );
     drain(&mut rh);

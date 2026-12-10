@@ -65,7 +65,7 @@ fn a_play_starts_together_after_the_slowest_members_delay() {
 #[test]
 fn alone_a_play_is_scheduled_by_the_players_own_start_time() {
     let hub = Hub::new(None);
-    let (s, mut r) = join(&hub, r#"{"t":"hello","v":3,"create":true}"#, 0);
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":4,"create":true}"#, 0);
     send(
         &hub,
         &s,

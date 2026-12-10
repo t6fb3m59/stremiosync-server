@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Hub tests, by topic. Times are server ms passed in by hand, so every test is deterministic.
 
+mod host;
 mod messages;
 mod presence;
 mod restart;
@@ -19,7 +20,29 @@ use axum::extract::ws::Utf8Bytes;
 
 /// Parses a client message, as the connection does.
 pub fn msg(json: &str) -> ClientMsg {
-    ClientMsg::parse(json).unwrap_or_else(|| panic!("not a valid message: {json}"))
+    let json = fill(json);
+    ClientMsg::parse(&json).unwrap_or_else(|| panic!("not a valid message: {json}"))
+}
+
+/// Adds the required fields a test leaves out: a new room's rules, and a status's delays (as if unmeasured).
+pub fn fill(json: &str) -> String {
+    let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(json) else {
+        return json.to_string();
+    };
+    let defaults = match m.get("t").and_then(Value::as_str) {
+        Some("hello") if m.get("create") == Some(&Value::Bool(true)) => serde_json::json!({
+            "mode": "shared", "pauseWhen": "anyone", "wait": "off", "maxDiff": 0,
+            "catchupAt": 0.75, "aheadAt": 0.25, "rememberHost": false,
+        }),
+        Some("status") => serde_json::json!({
+            "key": "", "inPlayer": false, "paused": false, "buf": false, "pos": 0, "dur": 0, "d": 60, "sl": 0, "pl": 0, "hl": 0,
+        }),
+        _ => return json.to_string(),
+    };
+    for (k, v) in defaults.as_object().unwrap() {
+        m.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    Value::Object(m).to_string()
 }
 
 thread_local! {
@@ -128,13 +151,13 @@ pub fn watching_room(rule: &str) -> (Hub, Session, Session, mpsc::Receiver<Utf8B
     let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":3,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
+        &format!(r#"{{"t":"hello","v":4,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
         0,
     );
     let (guest, rg) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":3,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+            r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
             host.code
         ),
         0,

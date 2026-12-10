@@ -13,7 +13,7 @@ The plugin works without a server: by default its rooms run through public Nostr
 
 - **Rooms by code:** 16-character room codes that are the room's secret (as in Nostr rooms), an optional server password, playback control for everyone or only the host, and a host who stays host through a brief disconnect.
 - **One authoritative play state per room**, with NTP-style clock checks, and plays and speed changes scheduled so every player changes at the same moment.
-- **Room rules** set by the host: pause when someone drops out, wait for everyone to load, and a maximum time difference.
+- **Room rules** set by the host: pause when someone drops out, wait for everyone, only the host or nobody to load, remember the host, a maximum time difference, and how far behind or ahead a player may be.
 - **Nothing stored by default:** rooms live in memory and close 10 minutes after they're empty. Optionally, they're saved on shutdown and loaded on start, so viewers stay in their rooms through a restart or update.
 - **Privacy by design:** room codes and passwords never reach the server, member IDs are different for every server and room, and the logs contain no names, IDs, codes or IP addresses.
 - **Small and portable:** a single static Rust binary in a non-root Alpine image (amd64, arm64, arm/v7) with a built-in healthcheck, and a Helm chart with an optional Ingress.

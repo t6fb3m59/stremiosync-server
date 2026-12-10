@@ -19,10 +19,13 @@ use crate::auth::{self, Verifier};
 pub use crate::clock::now_ms;
 pub use msg::Invite;
 use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
+pub use room::{
+    Cant, HOLD_MAX_MS, HOLD_PICK_MAX_MS, HOST_GONE_DROP_MS, MAX_LEAD_MS, MAX_RATE_LEAD_MS, Media, Mode, PauseWhen,
+    PlayState, Wait,
+};
 use room::{FINISHED_S, Member, Room};
-pub use room::{HOLD_MAX_MS, HOLD_PICK_MAX_MS, MAX_LEAD_MS, MAX_RATE_LEAD_MS, Media, Mode, PauseWhen, PlayState};
 
-pub const PROTO_VERSION: u32 = 3;
+pub const PROTO_VERSION: u32 = 4;
 
 /// Server limits; 0 means no limit.
 #[derive(Clone, Copy, Debug)]
@@ -48,7 +51,7 @@ impl Default for Limits {
 
 /// A member silent this long is offline; a closed connection keeps its slot this long.
 pub const OFFLINE_MS: i64 = 3_000;
-/// A host who drops may come back within this and stay host.
+/// A host who drops may come back within this and stay host (unless the room remembers its host).
 pub const HOST_GRACE_MS: i64 = 20_000;
 pub const EMPTY_ROOM_MS: i64 = 10 * 60_000;
 /// After a restart, members keep their slots this long, so a slow update doesn't cost them the room.
@@ -65,7 +68,8 @@ const MAX_TITLE_BYTES: usize = 200;
 const MAX_POS: f64 = 1e6;
 /// Seconds; 0 = off.
 const MAX_DIFF_S: f64 = 300.0;
-pub(crate) const DEFAULT_CATCHUP_S: f64 = 1.0;
+pub(crate) const DEFAULT_CATCHUP_S: f64 = 0.75;
+pub(crate) const DEFAULT_AHEAD_S: f64 = 0.25;
 const MAX_REPORTED_DELAY_MS: f64 = 2_000.0;
 
 #[derive(Clone)]
@@ -340,14 +344,14 @@ pub fn clean_src(src: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn clean_diff(d: Option<f64>) -> f64 {
-    d.filter(|d| d.is_finite() && *d > 0.0)
-        .map_or(0.0, |d| d.min(MAX_DIFF_S))
+/// Seconds, 0 = off; None if not a number.
+fn clean_diff(d: Option<f64>) -> Option<f64> {
+    d.filter(|d| d.is_finite()).map(|d| d.clamp(0.0, MAX_DIFF_S))
 }
 
-fn clean_catchup(d: Option<f64>) -> f64 {
-    d.filter(|d| d.is_finite() && *d > 0.0)
-        .map_or(DEFAULT_CATCHUP_S, |d| d.min(MAX_DIFF_S))
+/// Seconds above 0; None otherwise.
+fn clean_tolerance(d: Option<f64>) -> Option<f64> {
+    d.filter(|d| d.is_finite() && *d > 0.0).map(|d| d.min(MAX_DIFF_S))
 }
 
 pub(crate) fn clamp_pos(p: f64) -> f64 {
@@ -542,12 +546,40 @@ impl Hub {
                     None => return Err(JoinError::ServerFull),
                 }
             }
+            // every rule is given: a client that leaves one out speaks another protocol
+            let mode = match hello.mode.as_deref() {
+                Some("shared") => Some(Mode::Shared),
+                Some("host") => Some(Mode::Host),
+                _ => None,
+            };
+            let (
+                Some(mode),
+                Some(pause_when),
+                Some(wait),
+                Some(max_diff),
+                Some(catchup_at),
+                Some(ahead_at),
+                Some(remember_host),
+            ) = (
+                mode,
+                hello.pause_when.as_deref().and_then(PauseWhen::parse),
+                hello.wait.as_deref().and_then(Wait::parse),
+                clean_diff(hello.max_diff),
+                clean_tolerance(hello.catchup_at),
+                clean_tolerance(hello.ahead_at),
+                hello.remember_host,
+            )
+            else {
+                return Err(JoinError::Version);
+            };
             let mut room = Room::new(code.clone(), (stored, server), id.clone(), now);
-            room.mode = if hello.mode == "host" { Mode::Host } else { Mode::Shared };
-            room.pause_when = PauseWhen::parse(&hello.pause_when).unwrap_or(PauseWhen::Anyone);
-            room.wait = hello.wait.unwrap_or(false);
-            room.max_diff = clean_diff(hello.max_diff);
-            room.catchup_at = clean_catchup(hello.catchup_at);
+            room.mode = mode;
+            room.pause_when = pause_when;
+            room.wait = wait;
+            room.max_diff = max_diff;
+            room.catchup_at = catchup_at;
+            room.ahead_at = ahead_at;
+            room.remember_host = remember_host;
             st.rooms.insert(code.clone(), room);
             debug!("room {} opened", short(&code));
             (code, None)
@@ -622,7 +654,7 @@ impl Hub {
                         dur: 0.0,
                         ready_seq: -1,
                         picking: false,
-                        cant: false,
+                        cant: None,
                         follow: false,
                         delay: None,
                         rate_lag: None,
@@ -702,14 +734,34 @@ impl Hub {
                 }
             }
             ClientMsg::CatchupAt(c) => {
-                if is_host {
-                    room.catchup_at = clean_catchup(c.catchup_at);
+                if let Some(c) = clean_tolerance(c.catchup_at)
+                    && is_host
+                {
+                    room.catchup_at = c;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::AheadAt(a) => {
+                if let Some(a) = clean_tolerance(a.ahead_at)
+                    && is_host
+                {
+                    room.ahead_at = a;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::RememberHost(r) => {
+                if let Some(on) = r.remember_host
+                    && is_host
+                {
+                    room.remember_host = on;
                     room.view_changed();
                 }
             }
             ClientMsg::MaxDiff(d) => {
-                if is_host {
-                    room.max_diff = clean_diff(d.max_diff);
+                if let Some(max_diff) = clean_diff(d.max_diff)
+                    && is_host
+                {
+                    room.max_diff = max_diff;
                     if room.max_diff == 0.0 {
                         room.excused.clear();
                         if room.hold.as_ref().is_some_and(|h| h.catchup) {
@@ -751,7 +803,7 @@ impl Hub {
                         x.watching = x.in_player && x.key == new_key;
                         x.dur = 0.0;
                     }
-                    room.begin_hold(&old, true, None, now);
+                    room.begin_hold(&old, true, Some(&s.id), now);
                     room.dirty = true;
                     room.broadcast_state("media", (&who, &s.id), now);
                     return;
@@ -791,30 +843,11 @@ impl Hub {
                 m.follow = st_msg.follow;
                 m.paused = st_msg.paused;
                 m.buf = st_msg.buf;
-                if let Some(d) = st_msg
-                    .d
-                    .filter(|d| d.is_finite() && *d >= 0.0 && *d <= MAX_REPORTED_DELAY_MS)
-                {
-                    m.delay = Some(d);
-                }
-                if let Some(l) = st_msg
-                    .sl
-                    .filter(|l| l.is_finite() && *l >= 0.0 && *l <= MAX_REPORTED_DELAY_MS)
-                {
-                    m.rate_lag = Some(l);
-                }
-                if let Some(l) = st_msg
-                    .pl
-                    .filter(|l| l.is_finite() && *l >= 0.0 && *l <= MAX_REPORTED_DELAY_MS)
-                {
-                    m.start_lag = Some(l);
-                }
-                if let Some(l) = st_msg
-                    .hl
-                    .filter(|l| l.is_finite() && *l >= 0.0 && *l <= MAX_REPORTED_DELAY_MS)
-                {
-                    m.stop_lag = Some(l);
-                }
+                let lag = |l: f64| (l.is_finite() && (0.0..=MAX_REPORTED_DELAY_MS).contains(&l)).then_some(l);
+                m.delay = lag(st_msg.d).or(m.delay);
+                m.rate_lag = lag(st_msg.sl).or(m.rate_lag);
+                m.start_lag = lag(st_msg.pl).or(m.start_lag);
+                m.stop_lag = lag(st_msg.hl).or(m.stop_lag);
                 // at the end of their title a player may report 0: finished isn't behind
                 let finished = m.dur > 0.0 && room.state.expected(at) >= m.dur - FINISHED_S;
                 m.drift = (st_msg.in_player
@@ -835,7 +868,7 @@ impl Hub {
                 if arrived && !ready_now && !room.state.paused {
                     m.drift_seq = -1; // just opened the title mid-play: not loaded here, whatever the player says yet
                 }
-                let (dur, eligible, ready_seq) = (m.dur, (m.picking || watching) && !m.cant, m.ready_seq);
+                let (dur, eligible, ready_seq) = (m.dur, (m.picking || watching) && m.cant.is_none(), m.ready_seq);
                 if dropped {
                     room.dropout(&s.id, &who, now, now, dur);
                 }
@@ -869,11 +902,12 @@ impl Hub {
                 }
             }
             ClientMsg::Wait(w) => {
-                if let Some(on) = w.wait
+                if let Some(wait) = Wait::parse(&w.wait)
                     && is_host
                 {
-                    room.wait = on;
-                    if !on {
+                    room.wait = wait;
+                    // a wait the rule no longer makes ends now
+                    if room.hold.as_ref().is_some_and(|h| !h.catchup && h.skipper.is_none()) && wait != Wait::Everyone {
                         room.release(now);
                     }
                     room.view_changed();
@@ -896,7 +930,7 @@ impl Hub {
             ClientMsg::Resync(_) => room.sync_member(&s.id, "sync", now),
             ClientMsg::Bye(_) => {
                 room.remove_member(&s.id, now);
-                // a host leaving on purpose hands over the host role now
+                // a host leaving on purpose hands over the host role now, unless the room remembers its host
                 if room.fix_host(now, -1) {
                     room.view_changed();
                 }
@@ -970,6 +1004,7 @@ impl Hub {
                 room.remove_member(&id, now);
             }
             room.check_hold(now);
+            room.drop_title(now);
             if room.fix_host(now, HOST_GRACE_MS) {
                 room.dirty = true;
             }
@@ -1050,7 +1085,7 @@ fn playback(room: &mut Room, t: &str, p: msg::Playback, id: &str, who: &str, now
         m.drift_seq = room.state.seq;
     }
     if !(t == "play" && held) {
-        room.begin_hold(&old, false, (t == "seek").then_some(id), now);
+        room.begin_hold(&old, false, Some(id), now);
     }
     if held || room.hold.is_some() {
         room.dirty = true;
