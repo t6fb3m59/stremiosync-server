@@ -3,7 +3,7 @@
 [![CI](https://github.com/t6fb3m59/stremiosync-server/actions/workflows/ci.yml/badge.svg)](https://github.com/t6fb3m59/stremiosync-server/actions/workflows/ci.yml)
 [![License: AGPL v3+](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 
-A small, self-hosted room server for [StremioSync](https://github.com/t6fb3m59/stremiosync-plugin), the watch-together plugin for Stremio Enhanced.
+A small, self-hosted room server for [StremioSync](https://t6fb3m59.github.io/stremiosync/), the watch-together plugin for Stremio Enhanced.
 
 The plugin works without a server: by default its rooms run through public Nostr relays, end-to-end encrypted. This server is the alternative for people who want their own box with as few moving parts as possible. One container holds any number of rooms, stores nothing by default, and serves plain HTTP and WebSocket on a single port; TLS is provided by whatever you put in front of it.
 
