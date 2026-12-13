@@ -60,8 +60,9 @@ const TICK: Duration = Duration::from_millis(500);
 /// Ticks this far apart mean the server itself didn't run (stopped, or starved of CPU).
 const STALL: Duration = Duration::from_millis(1500);
 const BATCH: usize = 32;
-/// Connections still waiting to say hello, at most.
-const MAX_PENDING: usize = 256;
+/// Connections still waiting to say hello, at most: from the whole server, and from one network.
+const MAX_PENDING: usize = 2048;
+const PENDING_PER_NETWORK: usize = 8;
 
 pub struct Config {
     /// None: open to anyone who can reach it.
@@ -106,17 +107,36 @@ struct App {
     trusted_proxies: Vec<IpNet>,
     /// Random per start: clients' addresses are kept only as hashes with it, in memory.
     address_key: [u8; 32],
-    /// Open connections per hashed address, for its limit.
-    connections: Mutex<HashMap<[u8; 16], usize>>,
+    /// Per network: open connections, and those still waiting to say hello.
+    connections: PerNetwork,
+    waiting: PerNetwork,
     /// Said once: a proxy we don't trust hides who the viewers are.
     warned_proxy: AtomicBool,
 }
 
-/// Counts an open connection against its address until dropped.
-struct Open<'a>(&'a App, [u8; 16]);
-impl Drop for Open<'_> {
+/// Connections per hashed network, for their limits.
+#[derive(Default)]
+struct PerNetwork(Mutex<HashMap<[u8; 16], usize>>);
+
+impl PerNetwork {
+    /// Counts one more for `site` until the guard drops; None when it already has `cap` (0 = no limit).
+    /// A network we can't tell apart isn't counted.
+    fn add(&self, site: Option<[u8; 16]>, cap: usize) -> Option<Option<Counted<'_>>> {
+        let Some(v) = site else { return Some(None) };
+        let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = c.entry(v).or_insert(0);
+        if cap > 0 && *n >= cap {
+            return None;
+        }
+        *n += 1;
+        Some(Some(Counted(self, v)))
+    }
+}
+
+struct Counted<'a>(&'a PerNetwork, [u8; 16]);
+impl Drop for Counted<'_> {
     fn drop(&mut self) {
-        let mut c = self.0.connections.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = c.get_mut(&self.1) {
             *n -= 1;
             if *n == 0 {
@@ -201,18 +221,15 @@ impl App {
         }
     }
 
-    /// Counts a connection against its address; None when it has too many open.
-    fn open(&self, from: Source) -> Option<Option<Open<'_>>> {
-        let (Some(v), cap) = (from.site, self.hub.limits().address_connections) else {
-            return Some(None);
-        };
-        let mut c = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-        let n = c.entry(v).or_insert(0);
-        if cap > 0 && *n >= cap {
-            return None;
-        }
-        *n += 1;
-        Some(Some(Open(self, v)))
+    /// Counts a connection against its network; None when it has too many open.
+    fn open(&self, from: Source) -> Option<Option<Counted<'_>>> {
+        self.connections.add(from.site, self.hub.limits().address_connections)
+    }
+
+    /// Counts a connection as waiting for its hello; None when its network has too many waiting.
+    fn wait(&self, from: Source) -> Option<Option<Counted<'_>>> {
+        let off = self.hub.limits().address_connections == 0;
+        self.waiting.add(from.site, if off { 0 } else { PENDING_PER_NETWORK })
     }
 
     fn origin_ok(&self, origin: Option<&str>) -> bool {
@@ -241,7 +258,8 @@ pub async fn serve(
             rand::fill(&mut k);
             k
         },
-        connections: Mutex::new(HashMap::new()),
+        connections: PerNetwork::default(),
+        waiting: PerNetwork::default(),
         warned_proxy: AtomicBool::new(false),
     });
     if let Some(path) = &config.state_file {
@@ -429,6 +447,9 @@ async fn connection(app: Arc<App>, socket: WebSocket, from: Source) {
     if app.pending.fetch_add(1, Ordering::Relaxed) >= MAX_PENDING {
         return; // too many connections waiting to say hello
     }
+    let Some(waiting_here) = app.wait(from) else {
+        return; // and from this network
+    };
     // a fresh nonce per connection: a password proof can't be replayed on another
     let nonce = auth::nonce();
     if !matches!(
@@ -458,6 +479,7 @@ async fn connection(app: Arc<App>, socket: WebSocket, from: Source) {
     hello.viewer = from.viewer;
     hello.site = from.site;
     drop(waiting);
+    drop(waiting_here);
 
     let (outlet, mut outbox) = Outlet::new();
     let kill = outlet.kill.clone();
@@ -649,7 +671,8 @@ mod tests {
             pending: AtomicUsize::new(0),
             trusted_proxies: parse_trusted_proxies(proxies).unwrap(),
             address_key: [7; 32],
-            connections: Mutex::new(HashMap::new()),
+            connections: PerNetwork::default(),
+            waiting: PerNetwork::default(),
             warned_proxy: AtomicBool::new(false),
         };
         let default = app(DEFAULT_TRUSTED_PROXIES);
@@ -746,7 +769,8 @@ mod tests {
             pending: AtomicUsize::new(0),
             trusted_proxies: vec![],
             address_key: [0; 32],
-            connections: Mutex::new(HashMap::new()),
+            connections: PerNetwork::default(),
+            waiting: PerNetwork::default(),
             warned_proxy: AtomicBool::new(false),
         };
         let one = app.client_hash("198.51.100.1:1".parse().unwrap(), &HeaderMap::new());
@@ -760,6 +784,13 @@ mod tests {
         drop(a);
         assert!(app.open(one).is_some(), "a closed one makes room");
         drop(b);
+        // waiting to say hello: a few per network, so a few networks can't hold everyone else out
+        let held: Vec<_> = (0..PENDING_PER_NETWORK).map(|_| app.wait(one).unwrap()).collect();
+        assert!(app.wait(one).is_none());
+        let other = app.client_hash("198.51.100.2:1".parse().unwrap(), &HeaderMap::new());
+        assert!(app.wait(other).is_some_and(|w| w.is_some()));
+        drop(held);
+        assert!(app.wait(one).is_some());
     }
 
     #[test]
@@ -770,7 +801,8 @@ mod tests {
             pending: AtomicUsize::new(0),
             trusted_proxies: vec![],
             address_key: [0; 32],
-            connections: Mutex::new(HashMap::new()),
+            connections: PerNetwork::default(),
+            waiting: PerNetwork::default(),
             warned_proxy: AtomicBool::new(false),
         };
         assert!(app.origin_ok(None));
