@@ -60,8 +60,9 @@ ingress:
 # Extra browser origins allowed besides Stremio's own (comma-separated).
 origins: ""
 
-# Proxies whose X-Forwarded-For is believed, for the per-address guess limits (comma-separated addresses
-# and ranges, or "none"). Empty = the server's default: the usual pod networks.
+# Proxies whose X-Forwarded-For is believed, for the per-address limits (comma-separated addresses
+# and ranges, or "none"). Empty = the server's default: the usual pod networks. Set "none" when viewers
+# reach the server without an ingress (a NodePort or LoadBalancer service), which passes on what they send.
 trustedProxies: ""
 
 # What invites to this server's rooms say. Leave out (null) to keep the plugin's own.

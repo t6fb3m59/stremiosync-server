@@ -110,7 +110,7 @@ struct App {
     /// Per network: open connections, and those still waiting to say hello.
     connections: PerNetwork,
     waiting: PerNetwork,
-    /// Said once: a proxy we don't trust hides who the viewers are.
+    /// Said once: a proxy hides who the viewers are.
     warned_proxy: AtomicBool,
 }
 
@@ -189,12 +189,20 @@ impl App {
     fn client_hash(&self, peer: SocketAddr, headers: &HeaderMap) -> Source {
         let mut client = peer.ip().to_canonical();
         let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-        let hidden = local(&client) && !self.trusted(&client);
-        if hidden && forwarded.is_some() && !self.warned_proxy.swap(true, Ordering::Relaxed) {
-            warn!(
-                "connections come through a proxy that isn't trusted ({}): per-address limits are off until it's added to STREMIOSYNC_TRUSTED_PROXIES",
-                peer.ip()
-            );
+        // a proxy on the local network stands for everyone behind it, unless it's trusted and says who they are
+        let hidden = local(&client) && (!self.trusted(&client) || forwarded.is_none());
+        if hidden && !self.warned_proxy.swap(true, Ordering::Relaxed) {
+            if forwarded.is_some() {
+                warn!(
+                    "connections come through a proxy that isn't trusted ({}): per-address limits are off until it's added to STREMIOSYNC_TRUSTED_PROXIES",
+                    peer.ip()
+                );
+            } else {
+                warn!(
+                    "connections come from the local network ({}) without X-Forwarded-For: per-address limits are off for them",
+                    peer.ip()
+                );
+            }
         }
         if let Some(list) = forwarded.filter(|_| self.trusted(&client)) {
             for entry in list.rsplit(',') {
@@ -750,6 +758,11 @@ mod tests {
             from(&default, "192.168.1.10:5000", xff).viewer.is_none(),
             "an untrusted proxy on the LAN"
         );
+        assert!(
+            from(&default, "172.17.0.1:5000", None).viewer.is_none(),
+            "a trusted proxy that doesn't say who (Docker's port mapping)"
+        );
+        assert!(from(&default, "172.17.0.1:5000", None).site.is_none());
         assert!(from(&app("none"), "127.0.0.1:5000", xff).viewer.is_none());
         assert!(
             from(&default, "198.51.100.1:5000", xff).viewer.is_some(),
