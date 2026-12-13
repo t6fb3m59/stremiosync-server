@@ -55,11 +55,11 @@ struct Cli {
     #[arg(long, env = "STREMIOSYNC_ADDRESS_MEMBERS", default_value_t = Limits::default().address_members)]
     address_members: usize,
 
-    /// Most open connections from one address. 0 = no limit
+    /// Most open connections from one network (an IPv6 /56 counts as one). 0 = no limit
     #[arg(long, env = "STREMIOSYNC_ADDRESS_CONNECTIONS", default_value_t = Limits::default().address_connections)]
     address_connections: usize,
 
-    /// Rooms one address may open at once, then one a minute. 0 = no limit
+    /// Rooms one network may have open (an IPv6 /56 counts as one), opened at once, then one a minute. 0 = no limit
     #[arg(long, env = "STREMIOSYNC_ADDRESS_ROOMS", default_value_t = Limits::default().address_rooms)]
     address_rooms: u32,
 

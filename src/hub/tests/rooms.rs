@@ -476,6 +476,7 @@ fn a_full_room_turns_newcomers_away_but_takes_members_back() {
 fn viewer(json: &str, addr: u8) -> Hello {
     let mut h = hello(json);
     h.viewer = Some([addr; 16]);
+    h.site = Some([addr; 16]);
     h
 }
 
@@ -565,7 +566,30 @@ fn without_a_server_limit_the_room_decides() {
 }
 
 #[test]
-fn one_address_opens_a_few_rooms_then_one_a_minute() {
+fn one_network_opens_a_few_rooms_then_one_a_minute() {
+    // a full server closes empty rooms to make way, which would free a network's share at once
+    let hub = Hub::with_limits(
+        None,
+        Limits {
+            rooms: 2,
+            address_rooms: 2,
+            ..Default::default()
+        },
+    );
+    let (o, _r) = Outlet::new();
+    let open = |addr: u8, now: i64| hub.join(&viewer(r#"{"t":"hello","v":5,"create":true}"#, addr), o.clone(), now);
+    for s in [open(1, 0).unwrap(), open(1, 0).unwrap()] {
+        hub.leave(&s, 1);
+    }
+    for s in [open(2, 2).unwrap(), open(2, 2).unwrap()] {
+        hub.leave(&s, 3);
+    }
+    assert_eq!(open(1, 4).unwrap_err(), JoinError::RoomsBusy);
+    open(1, 60_004).unwrap();
+}
+
+#[test]
+fn one_network_keeps_only_so_many_rooms_open() {
     let hub = Hub::with_limits(
         None,
         Limits {
@@ -575,11 +599,21 @@ fn one_address_opens_a_few_rooms_then_one_a_minute() {
     );
     let (o, _r) = Outlet::new();
     let open = |addr: u8, now: i64| hub.join(&viewer(r#"{"t":"hello","v":5,"create":true}"#, addr), o.clone(), now);
+    let first = open(1, 0).unwrap();
     open(1, 0).unwrap();
-    open(1, 0).unwrap();
-    assert_eq!(open(1, 0).unwrap_err(), JoinError::RoomsBusy);
-    open(2, 0).unwrap();
-    open(1, 60_000).unwrap();
+    // an hour on, it could open more, but still has two
+    assert_eq!(open(1, 3_600_000).unwrap_err(), JoinError::RoomsOpen);
+    open(2, 3_600_000).unwrap();
+    // one of them closes: room for another
+    hub.leave(&first, 3_600_001);
+    hub.tick(3_600_002 + EMPTY_ROOM_MS);
+    open(1, 3_600_003 + EMPTY_ROOM_MS).unwrap();
+    // a network a proxy hides isn't counted
+    for _ in 0..3 {
+        let mut hidden = hello(r#"{"t":"hello","v":5,"create":true}"#);
+        hidden.client = Some([9; 16]);
+        hub.join(&hidden, o.clone(), 0).unwrap();
+    }
 }
 
 #[test]

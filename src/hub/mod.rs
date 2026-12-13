@@ -141,8 +141,10 @@ pub enum JoinError {
     CodeBusy,
     /// A new room's code is already in use (the client makes codes; it should make another).
     Taken,
-    /// Too many rooms opened from this address lately.
+    /// Too many rooms opened from this network lately.
     RoomsBusy,
+    /// This network has as many rooms open as it may.
+    RoomsOpen,
     /// Too many members from this address in the room.
     AddressFull,
 }
@@ -164,6 +166,10 @@ impl JoinError {
             JoinError::AddressFull => (
                 "full",
                 "This room already has as many people from your network as it allows".to_string(),
+            ),
+            JoinError::RoomsOpen => (
+                "busy",
+                "Your network already has as many rooms open on this server as it allows: leave one first".to_string(),
             ),
             JoinError::RoomsBusy => (
                 "busy",
@@ -591,11 +597,17 @@ impl Hub {
                 return Err(JoinError::Taken);
             }
             if self.limits.address_rooms > 0 {
+                let held = hello
+                    .site
+                    .map_or(0, |s| st.rooms.values().filter(|r| r.site == Some(s)).count());
+                if held >= self.limits.address_rooms as usize {
+                    return Err(JoinError::RoomsOpen);
+                }
                 let mut g = self.room_opens.lock().unwrap_or_else(|e| e.into_inner());
-                if !g.open(hello.viewer, now) {
+                if !g.open(hello.site, now) {
                     return Err(JoinError::RoomsBusy);
                 }
-                g.spend(hello.viewer);
+                g.spend(hello.site);
             }
             if self.limits.rooms > 0 && st.rooms.len() >= self.limits.rooms {
                 // full: close the longest-empty room
@@ -652,6 +664,7 @@ impl Hub {
             room.remember_host = remember_host;
             room.size = size;
             room.guard = guard;
+            room.site = hello.site;
             st.rooms.insert(code.clone(), room);
             debug!("room {} opened", short(&code));
             (code, None)

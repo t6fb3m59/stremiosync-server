@@ -126,18 +126,19 @@ impl Drop for Open<'_> {
     }
 }
 
-/// Where a connection comes from, hashed: `client` for the guess limits, and `viewer` for the per-address limits
-/// when it tells viewers apart.
+/// Where a connection comes from, hashed: `client` for the guess limits; when it tells viewers apart, `viewer`
+/// for the members a room takes from one address, and `site` for the rooms and connections one network may have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Source {
     client: [u8; 16],
     viewer: Option<[u8; 16]>,
+    site: Option<[u8; 16]>,
 }
 
-/// An IPv6 network hands each home a /64: all of it counts as one address.
-fn network(ip: IpAddr) -> IpAddr {
+/// The first `bits` of an IPv6 address; IPv4 stays whole. A home gets a /64 or more, often a /56.
+fn network(ip: IpAddr, bits: u32) -> IpAddr {
     match ip {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !(u128::MAX >> bits))),
         v4 => v4,
     }
 }
@@ -188,17 +189,21 @@ impl App {
                 }
             }
         }
-        let h = auth::hmac(&self.address_key, network(client).to_string().as_bytes());
-        let client = std::array::from_fn(|i| h[i]);
+        let hash = |ip: IpAddr| -> [u8; 16] {
+            let h = auth::hmac(&self.address_key, ip.to_string().as_bytes());
+            std::array::from_fn(|i| h[i])
+        };
+        let address = hash(network(client, 64));
         Source {
-            client,
-            viewer: (!hidden).then_some(client),
+            client: address,
+            viewer: (!hidden).then_some(address),
+            site: (!hidden).then(|| hash(network(client, 56))),
         }
     }
 
     /// Counts a connection against its address; None when it has too many open.
     fn open(&self, from: Source) -> Option<Option<Open<'_>>> {
-        let (Some(v), cap) = (from.viewer, self.hub.limits().address_connections) else {
+        let (Some(v), cap) = (from.site, self.hub.limits().address_connections) else {
             return Some(None);
         };
         let mut c = self.connections.lock().unwrap_or_else(|e| e.into_inner());
@@ -451,6 +456,7 @@ async fn connection(app: Arc<App>, socket: WebSocket, from: Source) {
     hello.server_nonce = nonce;
     hello.client = Some(from.client);
     hello.viewer = from.viewer;
+    hello.site = from.site;
     drop(waiting);
 
     let (outlet, mut outbox) = Outlet::new();
@@ -703,6 +709,11 @@ mod tests {
             direct("[2001:db8:1:2:aaaa:bbbb:cccc:dddd]")
         );
         assert_ne!(direct("[2001:db8:1:2::5]"), direct("[2001:db8:1:3::5]"));
+        // and a /56 is one network, for the rooms and connections it may have
+        let site = |peer: &str| from(&default, peer, None).site;
+        assert_eq!(site("[2001:db8:1:2::5]:1"), site("[2001:db8:1:3f::5]:1"));
+        assert_ne!(site("[2001:db8:1:2::5]:1"), site("[2001:db8:1:102::5]:1"));
+        assert_eq!(site("198.51.100.1:1"), from(&default, "198.51.100.1:1", None).viewer);
         // the per-address limits only count addresses that tell viewers apart
         assert!(
             from(&default, "127.0.0.1:5000", xff).viewer.is_some(),

@@ -235,6 +235,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
         remember_host: s.remember_host,
         size: s.size,
         guard: s.guard,
+        site: None,
         excused: s.excused.iter().map(|e| unid(e)).collect(),
         hold: s.hold.map(|h| Hold {
             waiting: h.waiting.iter().map(|w| unid(w)).collect(),

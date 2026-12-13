@@ -32,6 +32,9 @@ pub struct Hello {
     /// The same, when it tells viewers apart (not a proxy we don't trust): for the per-address limits.
     #[serde(skip)]
     pub viewer: Option<[u8; 16]>,
+    /// Its network (an IPv6 /56), likewise: for the rooms and connections one network may have.
+    #[serde(skip)]
+    pub site: Option<[u8; 16]>,
     pub room: String,
     pub create: bool,
     /// Creating: the room's rules, all of them required.

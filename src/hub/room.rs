@@ -232,6 +232,8 @@ pub(crate) struct Room {
     pub size: u32,
     /// Limits how many members may join from one address, when the server doesn't already.
     pub guard: bool,
+    /// The network that opened it, hashed, when it tells networks apart. Not saved.
+    pub site: Option<[u8; 16]>,
     /// Members the room went on without; not waited for again until back within the max or re-aligned.
     pub excused: Vec<String>,
     pub hold: Option<Hold>,
@@ -279,6 +281,7 @@ impl Room {
             remember_host: false,
             size: DEFAULT_SIZE,
             guard: true,
+            site: None,
             excused: Vec::new(),
             hold: None,
             state: PlayState::new(now),
