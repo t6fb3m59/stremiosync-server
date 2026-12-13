@@ -82,18 +82,23 @@ Set with environment variables or the matching flags (`stremiosync-server --help
 | `STREMIOSYNC_LISTEN` | `--listen` | `:47801` | Address to listen on (plain HTTP) |
 | `STREMIOSYNC_PASSWORD` | `--password` | empty (open) | Server password; see [Password](#password). Recommended whenever the server is reachable from the internet |
 | `STREMIOSYNC_ORIGINS` | `--origins` | Stremio's origins | Extra allowed browser origins, comma-separated |
-| `STREMIOSYNC_TRUSTED_PROXIES` | `--trusted-proxies` | this machine | Reverse proxies whose `X-Forwarded-For` is believed, so the guess limits are per viewer, not per proxy: addresses and ranges, comma-separated, or `none`. The default covers a proxy on the same machine, in Docker, or a Kubernetes ingress |
+| `STREMIOSYNC_TRUSTED_PROXIES` | `--trusted-proxies` | this machine | Reverse proxies whose `X-Forwarded-For` is believed, so the per-address limits are per viewer, not per proxy: addresses and ranges, comma-separated, or `none`. The default covers a proxy on the same machine, in Docker, or a Kubernetes ingress |
 | `STREMIOSYNC_INVITE_TEXT` | `--invite-text` | the plugin's | What invites to this server's rooms start with, instead of "Join my Stremio watch party:". Empty = just the link. At most 100 characters |
 | `STREMIOSYNC_INVITE_LINES` | `--invite-lines` | the plugin's | Lines invites end with, one per line; each room picks one at random. Blank lines are skipped; empty = no line. At most 1,000 lines of 100 characters |
 | `STREMIOSYNC_MAX_ROOMS` | `--max-rooms` | `10000` | Most rooms open at once; when full, the room empty the longest makes way. `0` = no limit |
 | `STREMIOSYNC_MAX_MEMBERS` | `--max-members` | `24` | Most people in a room. `0` = no limit |
 | `STREMIOSYNC_MAX_MESSAGES` | `--max-messages` | `20` | Messages a second per connection, with bursts of three seconds' worth; a faster connection is closed. The plugin sends about one a second. `0` = no limit |
 | `STREMIOSYNC_SERVER_GUESS_LIMIT` | `--server-guess-limit` | `0` | Wrong passwords, and wrong room codes, a minute for the whole server, on top of the per-address limits; when used up, people joining wait, members reconnecting don't. `0` = no limit |
+| `STREMIOSYNC_ADDRESS_MEMBERS` | `--address-members` | `8` | Most people in one room from one address. Always applies: a room's host can't turn it off. `0` = each room's host decides (rooms that limit it themselves allow 8) |
+| `STREMIOSYNC_ADDRESS_CONNECTIONS` | `--address-connections` | `64` | Most open connections from one address. `0` = no limit |
+| `STREMIOSYNC_ADDRESS_ROOMS` | `--address-rooms` | `10` | Rooms one address may open at once, then one a minute. `0` = no limit |
 | `STREMIOSYNC_STATE_FILE` | `--state-file` | empty (off) | Save the rooms here on shutdown and load them on start; see [below](#keeping-rooms-through-restarts). The image has a `/data` folder for it: mount a volume there and use `/data/rooms.snap` |
 | `STREMIOSYNC_LOG_LEVEL` | `--log-level` | `info` | How much to log: `error`, `warn`, `info` (start, shutdown, saved rooms, summaries, problems) or `debug` (also each room opening and closing, and people joining, leaving and dropping out) |
 | `STREMIOSYNC_LOG_SUMMARY` | `--log-summary` | `300` | Seconds between summary lines (rooms, people connected, people watching), logged only when the totals changed, so an idle server stays quiet. `0` = none |
 
 By default, a server allows at most 10,000 rooms, 24 people per room, and 20 messages a second per connection (bursts of 60). Fixed limits: 64 KiB per message and 256 connections waiting to join. Wrong passwords are limited to 10 per address (then one every 3 s) and wrong room codes to 20 per address (then one a second); members reconnecting to their own room are never held up. That makes guessing a password or a room code online impractical.
+
+Against floods, one address may have at most 8 people in a room, 64 open connections, and open 10 rooms at once, then one a minute. An IPv6 address counts by its /64, the block a home gets, so a household is one address on either. These limits only count viewers the server can tell apart: connections from a local-network address that isn't a trusted proxy (`STREMIOSYNC_TRUSTED_PROXIES`) aren't counted, so a proxy you forgot to trust doesn't lock everyone out together (the log says so once). The server sends its room limits to the plugin, and a room's own settings (its size, and its limit per address when the server has none) can only be stricter.
 
 ## Keeping rooms through restarts
 

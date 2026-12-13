@@ -32,7 +32,7 @@ pub fn fill(json: &str) -> String {
     let defaults = match m.get("t").and_then(Value::as_str) {
         Some("hello") if m.get("create") == Some(&Value::Bool(true)) => serde_json::json!({
             "mode": "shared", "pauseWhen": "anyone", "wait": "off", "maxDiff": 0,
-            "catchupAt": 0.75, "aheadAt": 0.25, "rememberHost": false,
+            "catchupAt": 0.75, "aheadAt": 0.25, "rememberHost": false, "size": 24, "guard": true,
         }),
         Some("status") => serde_json::json!({
             "key": "", "inPlayer": false, "paused": false, "buf": false, "pos": 0, "dur": 0, "d": 60, "sl": 0, "pl": 0, "hl": 0,
@@ -151,13 +151,13 @@ pub fn watching_room(rule: &str) -> (Hub, Session, Session, mpsc::Receiver<Utf8B
     let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
+        &format!(r#"{{"t":"hello","v":5,"create":true,"id":"hhhhhhhh","pauseWhen":"{rule}"}}"#),
         0,
     );
     let (guest, rg) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
+            r#"{{"t":"hello","v":5,"room":"{}","id":"gggggggg","name":"Gus"}}"#,
             host.code
         ),
         0,

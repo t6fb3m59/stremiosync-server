@@ -18,14 +18,14 @@ use tracing::debug;
 use crate::auth::{self, Verifier};
 pub use crate::clock::now_ms;
 pub use msg::Invite;
-use msg::{ClientMsg, Hello, HiAuth, ServerMsg, encode};
+use msg::{ClientMsg, Hello, HiAuth, LimitsView, ServerMsg, encode};
 pub use room::{
     Cant, HOLD_MAX_MS, HOLD_PICK_MAX_MS, HOST_GONE_DROP_MS, MAX_LEAD_MS, MAX_RATE_LEAD_MS, Media, Mode, PauseWhen,
     PlayState, Wait,
 };
 use room::{FINISHED_S, Member, Room};
 
-pub const PROTO_VERSION: u32 = 4;
+pub const PROTO_VERSION: u32 = 5;
 
 /// Server limits; 0 means no limit.
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +36,12 @@ pub struct Limits {
     pub messages: u32,
     /// Wrong passwords, and wrong room codes, a minute for the whole server, on top of the per-address limits.
     pub server_guesses: u32,
+    /// Members of one room from one address; rooms can't turn this off.
+    pub address_members: usize,
+    /// Open connections from one address.
+    pub address_connections: usize,
+    /// Rooms one address may open at once, then one a minute.
+    pub address_rooms: u32,
 }
 
 impl Default for Limits {
@@ -45,9 +51,17 @@ impl Default for Limits {
             members: 24,
             messages: 20,
             server_guesses: 0,
+            address_members: GUARD_MEMBERS,
+            address_connections: 64,
+            address_rooms: 10,
         }
     }
 }
+
+/// A new room's size, and the most a room takes from one address when it limits them itself.
+pub const DEFAULT_SIZE: u32 = 24;
+pub const GUARD_MEMBERS: usize = 8;
+const MAX_SIZE: f64 = 10_000.0;
 
 /// A member silent this long is offline; a closed connection keeps its slot this long.
 pub const OFFLINE_MS: i64 = 3_000;
@@ -127,6 +141,10 @@ pub enum JoinError {
     CodeBusy,
     /// A new room's code is already in use (the client makes codes; it should make another).
     Taken,
+    /// Too many rooms opened from this address lately.
+    RoomsBusy,
+    /// Too many members from this address in the room.
+    AddressFull,
 }
 
 impl JoinError {
@@ -143,6 +161,14 @@ impl JoinError {
             ),
             JoinError::ServerFull => ("full", "This server has too many rooms open".to_string()),
             JoinError::RoomFull => ("full", "This room is full".to_string()),
+            JoinError::AddressFull => (
+                "full",
+                "This room already has as many people from your network as it allows".to_string(),
+            ),
+            JoinError::RoomsBusy => (
+                "busy",
+                "Many rooms were opened from your network lately: try again in a minute".to_string(),
+            ),
             JoinError::Busy => (
                 "busy",
                 "Too many wrong passwords were tried on this server: try again in a minute".to_string(),
@@ -176,6 +202,7 @@ pub struct Hub {
     state: Mutex<State>,
     password_guesses: Mutex<Limiter>,
     code_guesses: Mutex<Limiter>,
+    room_opens: Mutex<Limiter>,
 }
 
 /// Wrong passwords per address: 10 at once, then one every 3 s.
@@ -344,6 +371,12 @@ pub fn clean_src(src: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A whole number of members, at least 2; None otherwise.
+fn clean_size(s: Option<f64>) -> Option<u32> {
+    s.filter(|s| s.fract() == 0.0 && (2.0..=MAX_SIZE).contains(s))
+        .map(|s| s as u32)
+}
+
 /// Seconds, 0 = off; None if not a number.
 fn clean_diff(d: Option<f64>) -> Option<f64> {
     d.filter(|d| d.is_finite()).map(|d| d.clamp(0.0, MAX_DIFF_S))
@@ -381,6 +414,13 @@ impl Hub {
             state: Mutex::new(State::default()),
             password_guesses: Limiter::new(PASSWORD_LIMIT, limits.server_guesses),
             code_guesses: Limiter::new(CODE_LIMIT, limits.server_guesses),
+            room_opens: Limiter::new(
+                Limit {
+                    burst: f64::from(limits.address_rooms),
+                    refill_ms: 60_000.0,
+                },
+                0,
+            ),
         }
     }
 
@@ -396,6 +436,25 @@ impl Hub {
 
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    /// The room's own size, within the server's.
+    fn room_size(&self, room: &Room) -> usize {
+        let own = room.size as usize;
+        if self.limits.members > 0 {
+            own.min(self.limits.members)
+        } else {
+            own
+        }
+    }
+
+    /// The server's limit always applies; without one, the room's own if it has it on.
+    fn per_address(&self, room: &Room) -> Option<usize> {
+        if self.limits.address_members > 0 {
+            Some(self.limits.address_members)
+        } else {
+            room.guard.then_some(GUARD_MEMBERS)
+        }
     }
 
     /// The rooms, saved compactly, or None when nobody is connected (nothing worth keeping).
@@ -531,6 +590,13 @@ impl Hub {
             if st.rooms.contains_key(&code) {
                 return Err(JoinError::Taken);
             }
+            if self.limits.address_rooms > 0 {
+                let mut g = self.room_opens.lock().unwrap_or_else(|e| e.into_inner());
+                if !g.open(hello.viewer, now) {
+                    return Err(JoinError::RoomsBusy);
+                }
+                g.spend(hello.viewer);
+            }
             if self.limits.rooms > 0 && st.rooms.len() >= self.limits.rooms {
                 // full: close the longest-empty room
                 let oldest = st
@@ -560,6 +626,8 @@ impl Hub {
                 Some(catchup_at),
                 Some(ahead_at),
                 Some(remember_host),
+                Some(size),
+                Some(guard),
             ) = (
                 mode,
                 hello.pause_when.as_deref().and_then(PauseWhen::parse),
@@ -568,6 +636,8 @@ impl Hub {
                 clean_tolerance(hello.catchup_at),
                 clean_tolerance(hello.ahead_at),
                 hello.remember_host,
+                clean_size(hello.size),
+                hello.guard,
             )
             else {
                 return Err(JoinError::Version);
@@ -580,6 +650,8 @@ impl Hub {
             room.catchup_at = catchup_at;
             room.ahead_at = ahead_at;
             room.remember_host = remember_host;
+            room.size = size;
+            room.guard = guard;
             st.rooms.insert(code.clone(), room);
             debug!("room {} opened", short(&code));
             (code, None)
@@ -608,9 +680,17 @@ impl Hub {
                 return Err(JoinError::NoRoom);
             };
             let room = &st.rooms[tag];
-            let full = self.limits.members > 0 && room.members.len() >= self.limits.members;
-            if full && !room.members.contains_key(&id) {
-                return Err(JoinError::RoomFull);
+            if !room.members.contains_key(&id) {
+                if room.members.len() >= self.room_size(room) {
+                    return Err(JoinError::RoomFull);
+                }
+                let same = |m: &&Member| hello.viewer.is_some() && m.viewer == hello.viewer;
+                if self
+                    .per_address(room)
+                    .is_some_and(|cap| room.members.values().filter(same).count() >= cap)
+                {
+                    return Err(JoinError::AddressFull);
+                }
             }
             (tag.to_string(), Some(auth::encode(&sig)))
         };
@@ -629,6 +709,7 @@ impl Hub {
                 m.last_seen = now;
                 m.name = name.clone();
                 m.avatar = avatar;
+                m.viewer = hello.viewer;
             }
             None => {
                 st.next_order += 1;
@@ -661,6 +742,7 @@ impl Hub {
                         start_lag: None,
                         stop_lag: None,
                         last_press: String::new(),
+                        viewer: hello.viewer,
                     },
                 );
             }
@@ -685,6 +767,10 @@ impl Hub {
             server_sig,
             room_sig,
             invite: self.invite.is_set().then_some(&self.invite),
+            limits: LimitsView {
+                members: self.limits.members,
+                per_address: self.limits.address_members,
+            },
         }));
         room.dirty = true;
         room.flush_view();
@@ -746,6 +832,22 @@ impl Hub {
                     && is_host
                 {
                     room.ahead_at = a;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Size(z) => {
+                if let Some(size) = clean_size(z.size)
+                    && is_host
+                {
+                    room.size = size;
+                    room.view_changed();
+                }
+            }
+            ClientMsg::Guard(g) => {
+                if let Some(on) = g.guard
+                    && is_host
+                {
+                    room.guard = on;
                     room.view_changed();
                 }
             }
@@ -972,7 +1074,7 @@ impl Hub {
 
     /// Housekeeping, twice a second: offline members, the host role, room views, empty rooms, idle guess limits.
     pub fn tick(&self, now: i64) {
-        for l in [&self.password_guesses, &self.code_guesses] {
+        for l in [&self.password_guesses, &self.code_guesses, &self.room_opens] {
             l.lock().unwrap_or_else(|e| e.into_inner()).sweep(now);
         }
         let mut st = self.lock();

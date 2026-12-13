@@ -51,6 +51,18 @@ struct Cli {
     #[arg(long, env = "STREMIOSYNC_SERVER_GUESS_LIMIT", default_value_t = Limits::default().server_guesses)]
     server_guess_limit: u32,
 
+    /// Most people in one room from one address (an IPv6 /64 counts as one); rooms can't turn it off. 0 = rooms decide
+    #[arg(long, env = "STREMIOSYNC_ADDRESS_MEMBERS", default_value_t = Limits::default().address_members)]
+    address_members: usize,
+
+    /// Most open connections from one address. 0 = no limit
+    #[arg(long, env = "STREMIOSYNC_ADDRESS_CONNECTIONS", default_value_t = Limits::default().address_connections)]
+    address_connections: usize,
+
+    /// Rooms one address may open at once, then one a minute. 0 = no limit
+    #[arg(long, env = "STREMIOSYNC_ADDRESS_ROOMS", default_value_t = Limits::default().address_rooms)]
+    address_rooms: u32,
+
     /// Reverse proxies whose X-Forwarded-For is believed (for the guess limits): addresses and ranges,
     /// comma-separated, or `none`. Empty = the default, this device only
     #[arg(
@@ -196,6 +208,9 @@ async fn main() -> ExitCode {
             members: cli.max_members,
             messages: cli.max_messages,
             server_guesses: cli.server_guess_limit,
+            address_members: cli.address_members,
+            address_connections: cli.address_connections,
+            address_rooms: cli.address_rooms,
         },
         state_file: cli.state_file.filter(|p| !p.as_os_str().is_empty()),
         invite: Invite::new(cli.invite_text.as_deref(), cli.invite_lines.as_deref()),

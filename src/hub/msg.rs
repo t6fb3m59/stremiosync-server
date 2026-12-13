@@ -29,6 +29,9 @@ pub struct Hello {
     /// The client's address, hashed; set by the server for its guess limits.
     #[serde(skip)]
     pub client: Option<[u8; 16]>,
+    /// The same, when it tells viewers apart (not a proxy we don't trust): for the per-address limits.
+    #[serde(skip)]
+    pub viewer: Option<[u8; 16]>,
     pub room: String,
     pub create: bool,
     /// Creating: the room's rules, all of them required.
@@ -44,6 +47,8 @@ pub struct Hello {
     pub ahead_at: Option<f64>,
     #[serde(rename = "rememberHost")]
     pub remember_host: Option<bool>,
+    pub size: Option<f64>,
+    pub guard: Option<bool>,
     /// Any JSON value, so a bad avatar is ignored instead of dropping the message.
     pub avatar: Option<Value>,
 }
@@ -185,6 +190,18 @@ pub struct RememberHostMsg {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+pub struct SizeMsg {
+    pub size: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GuardMsg {
+    pub guard: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Profile {
     pub avatar: Option<Value>,
     pub name: String,
@@ -218,6 +235,8 @@ pub enum ClientMsg {
     CatchupAt(CatchupAtMsg),
     AheadAt(AheadAtMsg),
     RememberHost(RememberHostMsg),
+    Size(SizeMsg),
+    Guard(GuardMsg),
     Profile(Profile),
     Promote(Promote),
     Resync(Empty),
@@ -271,6 +290,9 @@ pub struct RoomView {
     pub catchup_at: f64,
     pub ahead_at: f64,
     pub remember_host: bool,
+    /// The room's own limits; the server's own may be stricter (`welcome.limits`).
+    pub size: u32,
+    pub guard: bool,
     /// Server ms: since when the host has been gone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_gone: Option<i64>,
@@ -308,6 +330,7 @@ pub enum ServerMsg<'a> {
         room_sig: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invite: Option<&'a Invite>,
+        limits: LimitsView,
     },
     /// With the room view when both changed, so they arrive together.
     State {
@@ -371,6 +394,14 @@ impl Invite {
     pub fn is_set(&self) -> bool {
         self.text.is_some() || self.lines.is_some()
     }
+}
+
+/// The server's own limits that rooms can only be stricter than; 0 = none.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitsView {
+    pub members: usize,
+    pub per_address: usize,
 }
 
 /// What a password proof needs, besides the nonce.

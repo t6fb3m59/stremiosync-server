@@ -75,6 +75,10 @@ limits:
   members: 24       # people per room
   messages: 20      # messages a second per connection
   serverGuesses: 0  # wrong passwords and room codes a minute for the whole server
+  # per address (an IPv6 /64 counts as one), only for viewers it can tell apart (see trustedProxies)
+  addressMembers: 8       # people in one room; always applies. 0 = each room decides
+  addressConnections: 64  # open connections
+  addressRooms: 10        # rooms opened at once, then one a minute
 
 logging:
   level: info          # error, warn, info, or debug (also each room opening, closing, joining and leaving)

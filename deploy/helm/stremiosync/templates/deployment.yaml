@@ -84,6 +84,12 @@ spec:
               value: {{ .Values.limits.messages | quote }}
             - name: STREMIOSYNC_SERVER_GUESS_LIMIT
               value: {{ .Values.limits.serverGuesses | quote }}
+            - name: STREMIOSYNC_ADDRESS_MEMBERS
+              value: {{ .Values.limits.addressMembers | quote }}
+            - name: STREMIOSYNC_ADDRESS_CONNECTIONS
+              value: {{ .Values.limits.addressConnections | quote }}
+            - name: STREMIOSYNC_ADDRESS_ROOMS
+              value: {{ .Values.limits.addressRooms | quote }}
             - name: STREMIOSYNC_LOG_LEVEL
               value: {{ .Values.logging.level | quote }}
             - name: STREMIOSYNC_LOG_SUMMARY

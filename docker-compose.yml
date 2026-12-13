@@ -19,6 +19,9 @@ services:
       # STREMIOSYNC_MAX_MEMBERS: "24"    # people per room; 0 = no limit
       # STREMIOSYNC_MAX_MESSAGES: "20"   # a second per connection; 0 = no limit
       # STREMIOSYNC_SERVER_GUESS_LIMIT: "0"  # wrong passwords and codes a minute, whole server; 0 = no limit
+      # STREMIOSYNC_ADDRESS_MEMBERS: "8"       # people in one room from one address; 0 = each room decides
+      # STREMIOSYNC_ADDRESS_CONNECTIONS: "64"  # open connections from one address; 0 = no limit
+      # STREMIOSYNC_ADDRESS_ROOMS: "10"        # rooms one address opens at once, then one a minute; 0 = no limit
       # STREMIOSYNC_STATE_FILE: /data/rooms.snap   # keep the rooms through restarts (with the volume below)
     # volumes:
     #   - stremiosync-data:/data

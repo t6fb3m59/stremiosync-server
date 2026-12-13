@@ -59,7 +59,7 @@ fn the_host_gets_the_room_back_with_the_invite() {
     // the same slot id, as the plugin derives it from the room
     let (back, _rb) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"hhhhhhhh"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"hhhhhhhh"}}"#, host.code),
         gone + 60_000,
     );
     assert_eq!(back.id, host.id);

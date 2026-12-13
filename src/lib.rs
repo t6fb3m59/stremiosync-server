@@ -6,11 +6,12 @@ pub mod auth;
 pub mod clock;
 pub mod hub;
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -27,7 +28,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 
 pub use auth::Verifier;
-use hub::msg::{ClientMsg, pong};
+use hub::msg::{ClientMsg, ServerMsg, encode, pong};
 use hub::{Hub, Outlet, now_ms};
 pub use hub::{Invite, Limits};
 
@@ -105,6 +106,48 @@ struct App {
     trusted_proxies: Vec<IpNet>,
     /// Random per start: clients' addresses are kept only as hashes with it, in memory.
     address_key: [u8; 32],
+    /// Open connections per hashed address, for its limit.
+    connections: Mutex<HashMap<[u8; 16], usize>>,
+    /// Said once: a proxy we don't trust hides who the viewers are.
+    warned_proxy: AtomicBool,
+}
+
+/// Counts an open connection against its address until dropped.
+struct Open<'a>(&'a App, [u8; 16]);
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        let mut c = self.0.connections.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = c.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                c.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// Where a connection comes from, hashed: `client` for the guess limits, and `viewer` for the per-address limits
+/// when it tells viewers apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Source {
+    client: [u8; 16],
+    viewer: Option<[u8; 16]>,
+}
+
+/// An IPv6 network hands each home a /64: all of it counts as one address.
+fn network(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        v4 => v4,
+    }
+}
+
+/// A local network's address: a proxy there that we don't trust stands for everyone behind it.
+fn local(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
 }
 
 /// Counts a connection as waiting for its hello until dropped.
@@ -122,9 +165,16 @@ impl App {
 
     /// Only a trusted proxy may say who the client is. Proxies append what they saw, so the header is read from the
     /// right, past any trusted proxies, to the first address that isn't one.
-    fn client_hash(&self, peer: SocketAddr, headers: &HeaderMap) -> [u8; 16] {
+    fn client_hash(&self, peer: SocketAddr, headers: &HeaderMap) -> Source {
         let mut client = peer.ip().to_canonical();
         let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        let hidden = local(&client) && !self.trusted(&client);
+        if hidden && forwarded.is_some() && !self.warned_proxy.swap(true, Ordering::Relaxed) {
+            warn!(
+                "connections come through a proxy that isn't trusted ({}): per-address limits are off until it's added to STREMIOSYNC_TRUSTED_PROXIES",
+                peer.ip()
+            );
+        }
         if let Some(list) = forwarded.filter(|_| self.trusted(&client)) {
             for entry in list.rsplit(',') {
                 match entry.trim().parse::<IpAddr>().map(|ip| ip.to_canonical()) {
@@ -138,8 +188,26 @@ impl App {
                 }
             }
         }
-        let h = auth::hmac(&self.address_key, client.to_string().as_bytes());
-        std::array::from_fn(|i| h[i])
+        let h = auth::hmac(&self.address_key, network(client).to_string().as_bytes());
+        let client = std::array::from_fn(|i| h[i]);
+        Source {
+            client,
+            viewer: (!hidden).then_some(client),
+        }
+    }
+
+    /// Counts a connection against its address; None when it has too many open.
+    fn open(&self, from: Source) -> Option<Option<Open<'_>>> {
+        let (Some(v), cap) = (from.viewer, self.hub.limits().address_connections) else {
+            return Some(None);
+        };
+        let mut c = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        let n = c.entry(v).or_insert(0);
+        if cap > 0 && *n >= cap {
+            return None;
+        }
+        *n += 1;
+        Some(Some(Open(self, v)))
     }
 
     fn origin_ok(&self, origin: Option<&str>) -> bool {
@@ -168,6 +236,8 @@ pub async fn serve(
             rand::fill(&mut k);
             k
         },
+        connections: Mutex::new(HashMap::new()),
+        warned_proxy: AtomicBool::new(false),
     });
     if let Some(path) = &config.state_file {
         load_rooms(&app.hub, path);
@@ -335,8 +405,20 @@ async fn ws(
 }
 
 /// Runs one client connection until it closes.
-async fn connection(app: Arc<App>, socket: WebSocket, client: [u8; 16]) {
+async fn connection(app: Arc<App>, socket: WebSocket, from: Source) {
     let (mut sink, mut stream) = socket.split();
+    let Some(_open) = app.open(from) else {
+        let msg = encode(&ServerMsg::Error {
+            code: "busy",
+            msg: "Too many connections from your network: close some and try again",
+        });
+        let _ = timeout(WRITE_TIMEOUT, async {
+            let _ = sink.send(Message::Text(msg)).await;
+            let _ = sink.close().await;
+        })
+        .await;
+        return;
+    };
 
     let waiting = Pending(&app.pending);
     if app.pending.fetch_add(1, Ordering::Relaxed) >= MAX_PENDING {
@@ -367,7 +449,8 @@ async fn connection(app: Arc<App>, socket: WebSocket, client: [u8; 16]) {
         _ => return,
     };
     hello.server_nonce = nonce;
-    hello.client = Some(client);
+    hello.client = Some(from.client);
+    hello.viewer = from.viewer;
     drop(waiting);
 
     let (outlet, mut outbox) = Outlet::new();
@@ -560,6 +643,8 @@ mod tests {
             pending: AtomicUsize::new(0),
             trusted_proxies: parse_trusted_proxies(proxies).unwrap(),
             address_key: [7; 32],
+            connections: Mutex::new(HashMap::new()),
+            warned_proxy: AtomicBool::new(false),
         };
         let default = app(DEFAULT_TRUSTED_PROXIES);
         let headers = |xff: &str| {
@@ -567,9 +652,10 @@ mod tests {
             h.insert("x-forwarded-for", xff.parse().unwrap());
             h
         };
-        let hash = |a: &App, peer: &str, xff: Option<&str>| {
+        let from = |a: &App, peer: &str, xff: Option<&str>| {
             a.client_hash(peer.parse().unwrap(), &xff.map(headers).unwrap_or_default())
         };
+        let hash = |a: &App, peer: &str, xff: Option<&str>| from(a, peer, xff).client;
         let direct = |ip: &str| hash(&default, &format!("{ip}:1"), None);
 
         // a client can write anything first; the proxy appends what it saw
@@ -611,6 +697,58 @@ mod tests {
         let mut other = app(DEFAULT_TRUSTED_PROXIES);
         other.address_key = [8; 32];
         assert_ne!(hash(&other, "198.51.100.1:1", None), direct("198.51.100.1"));
+        // an IPv6 home is its whole /64
+        assert_eq!(
+            direct("[2001:db8:1:2::5]"),
+            direct("[2001:db8:1:2:aaaa:bbbb:cccc:dddd]")
+        );
+        assert_ne!(direct("[2001:db8:1:2::5]"), direct("[2001:db8:1:3::5]"));
+        // the per-address limits only count addresses that tell viewers apart
+        assert!(
+            from(&default, "127.0.0.1:5000", xff).viewer.is_some(),
+            "a trusted proxy's viewer"
+        );
+        assert!(
+            from(&default, "198.51.100.1:5000", None).viewer.is_some(),
+            "a direct viewer"
+        );
+        assert!(
+            from(&default, "192.168.1.10:5000", xff).viewer.is_none(),
+            "an untrusted proxy on the LAN"
+        );
+        assert!(from(&app("none"), "127.0.0.1:5000", xff).viewer.is_none());
+        assert!(
+            from(&default, "198.51.100.1:5000", xff).viewer.is_some(),
+            "a header can't switch them off"
+        );
+    }
+
+    #[test]
+    fn connections_per_address() {
+        let limits = Limits {
+            address_connections: 2,
+            ..Default::default()
+        };
+        let app = App {
+            hub: Hub::with_limits(None, limits),
+            origins: vec![],
+            pending: AtomicUsize::new(0),
+            trusted_proxies: vec![],
+            address_key: [0; 32],
+            connections: Mutex::new(HashMap::new()),
+            warned_proxy: AtomicBool::new(false),
+        };
+        let one = app.client_hash("198.51.100.1:1".parse().unwrap(), &HeaderMap::new());
+        let (a, b) = (app.open(one).unwrap(), app.open(one).unwrap());
+        assert!(app.open(one).is_none(), "a third is refused");
+        let lan = app.client_hash("192.168.1.10:1".parse().unwrap(), &HeaderMap::new());
+        assert!(
+            (0..5).all(|_| app.open(lan).is_some_and(|o| o.is_none())),
+            "unknown viewers aren't counted"
+        );
+        drop(a);
+        assert!(app.open(one).is_some(), "a closed one makes room");
+        drop(b);
     }
 
     #[test]
@@ -621,6 +759,8 @@ mod tests {
             pending: AtomicUsize::new(0),
             trusted_proxies: vec![],
             address_key: [0; 32],
+            connections: Mutex::new(HashMap::new()),
+            warned_proxy: AtomicBool::new(false),
         };
         assert!(app.origin_ok(None));
         assert!(app.origin_ok(Some("https://WEB.stremio.com")));

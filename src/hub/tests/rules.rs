@@ -63,7 +63,7 @@ fn dropping_out_by_going_silent_or_leaving() {
     let (hub, host, guest, _rg) = watching_room("anyone");
     let (_o, mut ro) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"oooooooo"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"oooooooo"}}"#, host.code),
         2000,
     );
     drain(&mut ro);
@@ -119,7 +119,7 @@ fn people_who_never_watched_dont_pause_anything() {
     // someone joins and leaves without ever opening the stream
     let (late, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"nnnnnnnn"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"nnnnnnnn"}}"#, host.code),
         2000,
     );
     send(&hub, &late, r#"{"t":"status","key":"","inPlayer":false}"#, 2500);
@@ -195,7 +195,7 @@ fn waiting_only_for_who_needs_to_load() {
     let (late, mut rn) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":4,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
+            r#"{{"t":"hello","v":5,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
             host.code
         ),
         3600,
@@ -245,7 +245,7 @@ fn a_skip_holds_briefly_in_a_room_that_doesnt_wait() {
     let late = hub
         .join(
             &hello(&format!(
-                r#"{{"t":"hello","v":4,"room":"{}","id":"llllllll","name":"Lu"}}"#,
+                r#"{{"t":"hello","v":5,"room":"{}","id":"llllllll","name":"Lu"}}"#,
                 host.code
             )),
             o,
@@ -286,7 +286,7 @@ fn a_brief_hold_ends_at_once_when_everyone_has_loaded_and_a_dropout_pauses_it() 
     // someone dropping out during a brief hold pauses the room there
     let (_o, mut ro) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"oooooooo"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"oooooooo"}}"#, host.code),
         2900,
     );
     send(&hub, &host, r#"{"t":"seek","pos":200,"at":3000}"#, 3000);
@@ -332,7 +332,7 @@ fn someone_opening_the_title_is_waited_for_even_if_their_first_status_looks_load
     let (late, _) = join(
         &hub,
         &format!(
-            r#"{{"t":"hello","v":4,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
+            r#"{{"t":"hello","v":5,"room":"{}","id":"nnnnnnnn","name":"Nia"}}"#,
             host.code
         ),
         3000,
@@ -728,7 +728,7 @@ fn pausing_during_a_catch_up_wait_ends_it() {
 fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
     // alone, "wait for everyone" on: skip while paused, load there, then play: it plays at once
     let hub = Hub::new(None);
-    let (s, mut r) = join(&hub, r#"{"t":"hello","v":4,"create":true,"wait":"everyone"}"#, 0);
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":5,"create":true,"wait":"everyone"}"#, 0);
     send(
         &hub,
         &s,
@@ -759,7 +759,7 @@ fn a_play_where_the_room_already_is_waits_only_for_whoever_is_not_there() {
     // with a guest: one who is at the spot with it loaded isn't waited for; one still loading it is
     let (g, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg"}}"#, s.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"gggggggg"}}"#, s.code),
         500,
     );
     send(&hub, &s, r#"{"t":"pause","pos":390,"at":1000}"#, 1000);
@@ -923,7 +923,7 @@ fn alone_the_room_waits_only_for_your_own_loading() {
     let hub = Hub::new(None);
     let (s, mut r) = join(
         &hub,
-        r#"{"t":"hello","v":4,"create":true,"wait":"everyone","maxDiff":5}"#,
+        r#"{"t":"hello","v":5,"create":true,"wait":"everyone","maxDiff":5}"#,
         0,
     );
     send(
@@ -968,10 +968,10 @@ fn alone_the_room_waits_only_for_your_own_loading() {
 #[test]
 fn a_skip_during_a_wait_keeps_waiting_for_whoever_is_picking_a_source() {
     let hub = Hub::new(None);
-    let (h, mut rh) = join(&hub, r#"{"t":"hello","v":4,"create":true,"wait":"everyone"}"#, 0);
+    let (h, mut rh) = join(&hub, r#"{"t":"hello","v":5,"create":true,"wait":"everyone"}"#, 0);
     let (g, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg"}}"#, h.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"gggggggg"}}"#, h.code),
         0,
     );
     send(
@@ -1217,10 +1217,10 @@ fn off_waits_briefly_only_for_whoever_pressed() {
 #[test]
 fn a_new_room_needs_all_its_rules_and_a_status_its_timings() {
     let hub = Hub::new(None);
-    let mut h = hello(r#"{"t":"hello","v":4,"create":true,"id":"hhhhhhhh"}"#);
+    let mut h = hello(r#"{"t":"hello","v":5,"create":true,"id":"hhhhhhhh"}"#);
     h.ahead_at = None;
     assert_eq!(hub.join(&h, Outlet::new().0, 0).unwrap_err(), JoinError::Version);
-    let (s, _r) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"hhhhhhhh"}"#, 0);
+    let (s, _r) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"hhhhhhhh"}"#, 0);
     let st =
         r#"{"t":"status","key":"tt1","inPlayer":true,"paused":true,"buf":false,"pos":1,"dur":0,"d":10,"sl":0,"pl":0}"#;
     assert!(ClientMsg::parse(st).is_none(), "no hl");

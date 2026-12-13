@@ -39,6 +39,8 @@ pub(super) struct SRoom<'a> {
     catchup_at: f64,
     ahead_at: f64,
     remember_host: bool,
+    size: u32,
+    guard: bool,
     excused: Vec<Id>,
     hold: Option<SHold>,
     paused: bool,
@@ -163,6 +165,8 @@ fn save_room(r: &Room) -> SRoom<'_> {
         catchup_at: r.catchup_at,
         ahead_at: r.ahead_at,
         remember_host: r.remember_host,
+        size: r.size,
+        guard: r.guard,
         excused: r.excused.iter().map(|e| id(e)).collect(),
         hold: r.hold.as_ref().map(|h| SHold {
             waiting: h.waiting.iter().map(|w| id(w)).collect(),
@@ -229,6 +233,8 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
         catchup_at: s.catchup_at,
         ahead_at: s.ahead_at,
         remember_host: s.remember_host,
+        size: s.size,
+        guard: s.guard,
         excused: s.excused.iter().map(|e| unid(e)).collect(),
         hold: s.hold.map(|h| Hold {
             waiting: h.waiting.iter().map(|w| unid(w)).collect(),
@@ -287,6 +293,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
                     start_lag: None,
                     stop_lag: None,
                     last_press: m.last_press.into_owned(),
+                    viewer: None,
                 };
                 (id, member)
             })

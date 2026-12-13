@@ -31,7 +31,7 @@ fn proved(password: &str, server_nonce: &str, client_nonce: &str) -> Hello {
     let am = auth::auth_message(auth::SERVER_USER, client_nonce, server_nonce, SALT, 1000);
     let proof = auth::client_proof(&auth::client_key(&auth::salted_password(password, SALT, 1000)), &am);
     let mut h = hello(&format!(
-        r#"{{"t":"hello","v":4,"create":true,"auth":{{"nonce":"{client_nonce}","proof":"{}"}}}}"#,
+        r#"{{"t":"hello","v":5,"create":true,"auth":{{"nonce":"{client_nonce}","proof":"{}"}}}}"#,
         auth::encode(&proof)
     ));
     h.server_nonce = server_nonce.into();
@@ -51,7 +51,7 @@ fn the_right_password_joins_and_the_server_proves_it_too() {
     // an open server sends none
     let (o, mut r) = Outlet::new();
     Hub::new(None)
-        .join(&hello(r#"{"t":"hello","v":4,"create":true}"#), o, 0)
+        .join(&hello(r#"{"t":"hello","v":5,"create":true}"#), o, 0)
         .unwrap();
     assert!(last_of(&drain(&mut r), "welcome").get("serverSig").is_none());
 }
@@ -83,14 +83,14 @@ fn wrong_replayed_or_malformed_proofs_are_refused() {
     );
     for proof in ["", "secret", "!!!", "AAAA"] {
         let mut h = hello(&format!(
-            r#"{{"t":"hello","v":4,"create":true,"auth":{{"nonce":"client-nonce-1","proof":"{proof}"}}}}"#
+            r#"{{"t":"hello","v":5,"create":true,"auth":{{"nonce":"client-nonce-1","proof":"{proof}"}}}}"#
         ));
         h.server_nonce = "server-nonce-1".into();
         assert!(refused(&h), "proof {proof:?}");
     }
     // the password itself in any field
     assert!(refused(&hello(
-        r#"{"t":"hello","v":4,"create":true,"passKey":"secret"}"#
+        r#"{"t":"hello","v":5,"create":true,"passKey":"secret"}"#
     )));
     // still works afterwards
     hub.join(&proved("secret", "server-nonce-3", "client-nonce-3"), o, 0)
@@ -103,7 +103,7 @@ fn asking_without_a_proof_is_not_a_guess() {
     let (o, _r) = Outlet::new();
     for _ in 0..(SERVER_GUESSES as usize * 3) {
         let e = hub
-            .join(&hello(r#"{"t":"hello","v":4,"create":true}"#), o.clone(), 0)
+            .join(&hello(r#"{"t":"hello","v":5,"create":true}"#), o.clone(), 0)
             .unwrap_err();
         assert_eq!(e, JoinError::Password);
     }
@@ -150,7 +150,7 @@ fn many_addresses_guessing_passwords_hold_up_newcomers_but_not_members() {
     assert_eq!(hub.join(&newcomer, o.clone(), 0).unwrap_err(), JoinError::Busy);
     // back to their own slot: still has to prove the password and the code, but isn't held up
     let mut back = hello(&format!(
-        r#"{{"t":"hello","v":4,"room":"{}","id":"member-secret-1"}}"#,
+        r#"{{"t":"hello","v":5,"room":"{}","id":"member-secret-1"}}"#,
         s.code
     ));
     back.auth = proved("secret", TEST_NONCE, "client-nonce-ok").auth;
@@ -160,7 +160,7 @@ fn many_addresses_guessing_passwords_hold_up_newcomers_but_not_members() {
 #[test]
 fn hi_tells_whether_a_password_is_needed() {
     let open: Value = serde_json::from_str(Hub::new(None).hi("n0nce").as_str()).unwrap();
-    assert_eq!(open, serde_json::json!({"t":"hi","v":4,"nonce":"n0nce"}));
+    assert_eq!(open, serde_json::json!({"t":"hi","v":5,"nonce":"n0nce"}));
     let hi: Value = serde_json::from_str(password_hub().hi("n0nce").as_str()).unwrap();
     assert_eq!(hi["nonce"], "n0nce");
     assert_eq!(hi["auth"]["iter"], 1000);
@@ -173,7 +173,7 @@ fn rooms_are_joined_with_a_proof_of_the_code_never_the_code() {
     let code = new_code();
     let s = auth::room_secrets(&code);
     let (o, mut r) = Outlet::new();
-    let mut create = hello(r#"{"t":"hello","v":4,"create":true,"id":"host-0001"}"#);
+    let mut create = hello(r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#);
     create.room_keys = Some(crate::hub::msg::RoomKeys {
         tag: auth::encode(&s.tag),
         stored: auth::encode(&s.stored_key),
@@ -184,17 +184,17 @@ fn rooms_are_joined_with_a_proof_of_the_code_never_the_code() {
     assert!(last_of(&drain(&mut r), "welcome").get("roomSig").is_none());
     // the same tag again
     let (o, _r) = Outlet::new();
-    let mut again = hello(r#"{"t":"hello","v":4,"create":true}"#);
+    let mut again = hello(r#"{"t":"hello","v":5,"create":true}"#);
     again.room_keys = create.room_keys.take();
     assert_eq!(hub.join(&again, o.clone(), 0).unwrap_err(), JoinError::Taken);
     // a client too old to send keys
-    let mut old = hello(r#"{"t":"hello","v":4,"create":true}"#);
+    let mut old = hello(r#"{"t":"hello","v":5,"create":true}"#);
     old.room_keys = None;
     assert_eq!(hub.join(&old, o.clone(), 0).unwrap_err(), JoinError::Version);
 
     let join = |auth: HelloAuth, nonce: &str| {
         let mut h = hello(&format!(
-            r#"{{"t":"hello","v":4,"room":"{}","id":"guest-0001"}}"#,
+            r#"{{"t":"hello","v":5,"room":"{}","id":"guest-0001"}}"#,
             host.code
         ));
         h.room_auth = Some(auth);
@@ -225,12 +225,12 @@ fn rooms_are_joined_with_a_proof_of_the_code_never_the_code() {
 fn guessing_room_codes_is_limited() {
     use crate::hub::CODE_LIMIT;
     let hub = Hub::new(None);
-    let (host, _) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"host-0001"}"#, 0);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#, 0);
     let (o, _r) = Outlet::new();
     let attempt = |tag: &str, id: &str, address: u8, now| {
         hub.join(
             &from(
-                hello(&format!(r#"{{"t":"hello","v":4,"room":"{tag}","id":"{id}"}}"#)),
+                hello(&format!(r#"{{"t":"hello","v":5,"room":"{tag}","id":"{id}"}}"#)),
                 address,
             ),
             o.clone(),
@@ -256,12 +256,12 @@ fn guessing_room_codes_is_limited() {
 #[test]
 fn many_addresses_guessing_codes_hold_up_newcomers_but_not_members() {
     let hub = server_limited(None);
-    let (host, _) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"host-0001"}"#, 0);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#, 0);
     let (o, _r) = Outlet::new();
     let attempt = |tag: &str, id: &str, address: u8, now| {
         hub.join(
             &from(
-                hello(&format!(r#"{{"t":"hello","v":4,"room":"{tag}","id":"{id}"}}"#)),
+                hello(&format!(r#"{{"t":"hello","v":5,"room":"{tag}","id":"{id}"}}"#)),
                 address,
             ),
             o.clone(),
@@ -284,10 +284,10 @@ fn many_addresses_guessing_codes_hold_up_newcomers_but_not_members() {
 #[test]
 fn by_default_only_the_guessing_addresses_are_held_up() {
     let hub = Hub::new(None);
-    let (host, _) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"host-0001"}"#, 0);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#, 0);
     let (o, _r) = Outlet::new();
     let attempt = |tag: &str, address: u8| {
-        let h = hello(&format!(r#"{{"t":"hello","v":4,"room":"{tag}"}}"#));
+        let h = hello(&format!(r#"{{"t":"hello","v":5,"room":"{tag}"}}"#));
         hub.join(&from(h, address), o.clone(), 0)
     };
     for i in 0..1000 {
@@ -301,7 +301,7 @@ fn knowing_a_public_id_does_not_take_over_a_slot() {
     let hub = Hub::new(None);
     let (host, mut host_rx) = join(
         &hub,
-        r#"{"t":"hello","v":4,"create":true,"id":"host-secret-1","name":"H"}"#,
+        r#"{"t":"hello","v":5,"create":true,"id":"host-secret-1","name":"H"}"#,
         1000,
     );
     // the guest only knows what the room view shows: the host's public id
@@ -309,7 +309,7 @@ fn knowing_a_public_id_does_not_take_over_a_slot() {
     assert_eq!(shown, host.id);
     let (guest, _) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"{}"}}"#, host.code, shown),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"{}"}}"#, host.code, shown),
         1000,
     );
     assert_ne!(guest.id, host.id);
@@ -321,15 +321,15 @@ fn knowing_a_public_id_does_not_take_over_a_slot() {
 #[test]
 fn reconnect_takes_over_slot_and_keeps_order() {
     let hub = Hub::new(None);
-    let (s1, _) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"aaaaaaaa"}"#, 1);
+    let (s1, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"aaaaaaaa"}"#, 1);
     let (_b, mut rb) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"bbbbbbbb"}}"#, s1.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"bbbbbbbb"}}"#, s1.code),
         2,
     );
     let (s2, mut ra2) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"aaaaaaaa"}}"#, s1.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"aaaaaaaa"}}"#, s1.code),
         3,
     );
     assert_eq!(s1.id, s2.id);
@@ -352,12 +352,12 @@ fn host_only_mode_reverts_guests() {
     let hub = Hub::new(None);
     let (host, _) = join(
         &hub,
-        r#"{"t":"hello","v":4,"create":true,"mode":"host","id":"hhhhhhhh"}"#,
+        r#"{"t":"hello","v":5,"create":true,"mode":"host","id":"hhhhhhhh"}"#,
         1000,
     );
     let (guest, mut rg) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"gggggggg"}}"#, host.code),
         1000,
     );
     drain(&mut rg);
@@ -377,10 +377,10 @@ fn host_only_mode_reverts_guests() {
 #[test]
 fn host_moves_after_grace() {
     let hub = Hub::new(None);
-    let (host, _) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"hhhhhhhh"}"#, 0);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"hhhhhhhh"}"#, 0);
     let (guest, mut rg) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"gggggggg"}}"#, host.code),
         0,
     );
     hub.leave(&host, 1000);
@@ -403,17 +403,17 @@ fn full_server_closes_oldest_empty_room() {
     );
     let mut sessions = vec![];
     for i in 0..MAX_ROOMS {
-        sessions.push(join(&hub, r#"{"t":"hello","v":4,"create":true}"#, i as i64).0);
+        sessions.push(join(&hub, r#"{"t":"hello","v":5,"create":true}"#, i as i64).0);
     }
     let (o, _r) = Outlet::new();
     assert_eq!(
-        hub.join(&hello(r#"{"t":"hello","v":4,"create":true}"#), o.clone(), 500)
+        hub.join(&hello(r#"{"t":"hello","v":5,"create":true}"#), o.clone(), 500)
             .unwrap_err(),
         JoinError::ServerFull
     );
     hub.leave(&sessions[7], 600);
     hub.leave(&sessions[3], 700);
-    hub.join(&hello(r#"{"t":"hello","v":4,"create":true}"#), o, 800)
+    hub.join(&hello(r#"{"t":"hello","v":5,"create":true}"#), o, 800)
         .unwrap();
     assert_eq!(hub.room_count(), MAX_ROOMS);
     let st = hub.lock();
@@ -430,16 +430,23 @@ fn limits_of_zero_mean_no_limit() {
             members: 0,
             messages: 0,
             server_guesses: 0,
+            address_members: 0,
+            address_connections: 0,
+            address_rooms: 0,
         },
     );
-    let (host, _) = join(&hub, r#"{"t":"hello","v":4,"create":true}"#, 0);
+    let (host, _) = join(
+        &hub,
+        r#"{"t":"hello","v":5,"create":true,"size":10000,"guard":false}"#,
+        0,
+    );
     for i in 0..300 {
         join(
             &hub,
-            &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"member-{i:03}"}}"#, host.code),
+            &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"member-{i:03}"}}"#, host.code),
             1,
         );
-        join(&hub, r#"{"t":"hello","v":4,"create":true}"#, 1);
+        join(&hub, r#"{"t":"hello","v":5,"create":true}"#, 1);
     }
     assert_eq!(hub.room_count(), 301);
 }
@@ -453,11 +460,11 @@ fn a_full_room_turns_newcomers_away_but_takes_members_back() {
             ..Default::default()
         },
     );
-    let (host, _) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"host-0001"}"#, 0);
-    let guest = format!(r#"{{"t":"hello","v":4,"room":"{}","id":"guest-001"}}"#, host.code);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#, 0);
+    let guest = format!(r#"{{"t":"hello","v":5,"room":"{}","id":"guest-001"}}"#, host.code);
     join(&hub, &guest, 1);
     let (o, _r) = Outlet::new();
-    let stranger = format!(r#"{{"t":"hello","v":4,"room":"{}","id":"stranger1"}}"#, host.code);
+    let stranger = format!(r#"{{"t":"hello","v":5,"room":"{}","id":"stranger1"}}"#, host.code);
     assert_eq!(
         hub.join(&hello(&stranger), o.clone(), 2).unwrap_err(),
         JoinError::RoomFull
@@ -465,10 +472,144 @@ fn a_full_room_turns_newcomers_away_but_takes_members_back() {
     hub.join(&hello(&guest), o, 3).unwrap(); // a reconnect keeps its slot
 }
 
+/// A hello as if from a viewer at this address.
+fn viewer(json: &str, addr: u8) -> Hello {
+    let mut h = hello(json);
+    h.viewer = Some([addr; 16]);
+    h
+}
+
+#[test]
+fn a_room_takes_no_more_than_its_size_or_the_servers() {
+    let hub = Hub::with_limits(
+        None,
+        Limits {
+            members: 3,
+            ..Default::default()
+        },
+    );
+    let (host, _) = join(
+        &hub,
+        r#"{"t":"hello","v":5,"create":true,"id":"host-0001","size":2}"#,
+        0,
+    );
+    let member = |i: u32| format!(r#"{{"t":"hello","v":5,"room":"{}","id":"member-{i:03}"}}"#, host.code);
+    join(&hub, &member(1), 1);
+    let (o, _r) = Outlet::new();
+    assert_eq!(
+        hub.join(&hello(&member(2)), o.clone(), 2).unwrap_err(),
+        JoinError::RoomFull
+    );
+    // a bigger room still stops at the server's size
+    send(&hub, &host, r#"{"t":"size","size":12}"#, 3);
+    join(&hub, &member(2), 4);
+    assert_eq!(hub.join(&hello(&member(3)), o, 5).unwrap_err(), JoinError::RoomFull);
+}
+
+#[test]
+fn people_from_one_address_are_limited_by_the_server_always() {
+    let hub = Hub::with_limits(
+        None,
+        Limits {
+            address_members: 2,
+            ..Default::default()
+        },
+    );
+    let (o, _r) = Outlet::new();
+    let host = hub
+        .join(
+            &viewer(r#"{"t":"hello","v":5,"create":true,"id":"host-0001","guard":false}"#, 1),
+            o.clone(),
+            0,
+        )
+        .unwrap();
+    let member = |i: u32| format!(r#"{{"t":"hello","v":5,"room":"{}","id":"member-{i:03}"}}"#, host.code);
+    hub.join(&viewer(&member(1), 1), o.clone(), 1).unwrap();
+    assert_eq!(
+        hub.join(&viewer(&member(2), 1), o.clone(), 2).unwrap_err(),
+        JoinError::AddressFull,
+        "the room's off doesn't count"
+    );
+    hub.join(&viewer(&member(2), 2), o.clone(), 3).unwrap();
+    hub.join(&viewer(&member(1), 1), o.clone(), 4).unwrap(); // a reconnect keeps its slot
+    hub.join(&hello(&member(3)), o, 5).unwrap(); // no address we can tell apart: not counted
+}
+
+#[test]
+fn without_a_server_limit_the_room_decides() {
+    let hub = Hub::with_limits(
+        None,
+        Limits {
+            address_members: 0,
+            ..Default::default()
+        },
+    );
+    let (o, _r) = Outlet::new();
+    let host = hub
+        .join(
+            &viewer(r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#, 1),
+            o.clone(),
+            0,
+        )
+        .unwrap();
+    let member = |i: u32| format!(r#"{{"t":"hello","v":5,"room":"{}","id":"member-{i:03}"}}"#, host.code);
+    for i in 1..8 {
+        hub.join(&viewer(&member(i), 1), o.clone(), i64::from(i)).unwrap();
+    }
+    assert_eq!(
+        hub.join(&viewer(&member(8), 1), o.clone(), 10).unwrap_err(),
+        JoinError::AddressFull
+    );
+    send(&hub, &host, r#"{"t":"guard","guard":false}"#, 11);
+    hub.join(&viewer(&member(8), 1), o, 12).unwrap();
+}
+
+#[test]
+fn one_address_opens_a_few_rooms_then_one_a_minute() {
+    let hub = Hub::with_limits(
+        None,
+        Limits {
+            address_rooms: 2,
+            ..Default::default()
+        },
+    );
+    let (o, _r) = Outlet::new();
+    let open = |addr: u8, now: i64| hub.join(&viewer(r#"{"t":"hello","v":5,"create":true}"#, addr), o.clone(), now);
+    open(1, 0).unwrap();
+    open(1, 0).unwrap();
+    assert_eq!(open(1, 0).unwrap_err(), JoinError::RoomsBusy);
+    open(2, 0).unwrap();
+    open(1, 60_000).unwrap();
+}
+
+#[test]
+fn rooms_size_and_guard_are_the_hosts_and_reach_everyone() {
+    let hub = Hub::new(None);
+    let (host, _) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"host-0001"}"#, 0);
+    let (guest, mut rg) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"guest-001"}}"#, host.code),
+        1,
+    );
+    let welcome = last_of(&drain(&mut rg), "welcome");
+    assert_eq!(welcome["limits"]["members"], 24);
+    assert_eq!(welcome["limits"]["perAddress"], 8);
+    send(&hub, &guest, r#"{"t":"size","size":2}"#, 2);
+    send(&hub, &guest, r#"{"t":"guard","guard":false}"#, 2);
+    send(&hub, &host, r#"{"t":"size","size":1}"#, 2); // too small: dropped
+    hub.tick(600);
+    send(&hub, &host, r#"{"t":"size","size":6}"#, 700);
+    send(&hub, &host, r#"{"t":"guard","guard":false}"#, 700);
+    hub.tick(1200);
+    let room = last_room(&drain(&mut rg));
+    assert_eq!(room["size"], 6);
+    assert_eq!(room["guard"], false);
+}
+
 #[test]
 fn empty_rooms_expire() {
     let hub = Hub::new(None);
-    let (s, _) = join(&hub, r#"{"t":"hello","v":4,"create":true}"#, 0);
+    let (s, _) = join(&hub, r#"{"t":"hello","v":5,"create":true}"#, 0);
     hub.leave(&s, 0);
     hub.tick(EMPTY_ROOM_MS);
     assert_eq!(hub.room_count(), 1);
@@ -479,12 +620,12 @@ fn empty_rooms_expire() {
 #[test]
 fn pictures_are_stremio_pictures_only_and_follow_changes() {
     let hub = Hub::new(None);
-    let (s, mut r) = join(&hub, r#"{"t":"hello","v":4,"create":true,"avatar":7}"#, 0);
+    let (s, mut r) = join(&hub, r#"{"t":"hello","v":5,"create":true,"avatar":7}"#, 0);
     assert_eq!(last_room(&drain(&mut r))["members"][0]["avatar"], 7);
     // a URL (or anything else) is ignored, and doesn't stop the member from joining
     let (_, mut r2) = join(
         &hub,
-        r#"{"t":"hello","v":4,"create":true,"avatar":"https://evil.example/x.png"}"#,
+        r#"{"t":"hello","v":5,"create":true,"avatar":"https://evil.example/x.png"}"#,
         0,
     );
     assert!(last_room(&drain(&mut r2))["members"][0].get("avatar").is_none());
@@ -620,7 +761,7 @@ fn a_server_with_its_own_invite_text_tells_whoever_joins() {
     let (o, mut r) = Outlet::new();
     Hub::new(None)
         .with_invite(invite)
-        .join(&hello(r#"{"t":"hello","v":4,"create":true}"#), o, 0)
+        .join(&hello(r#"{"t":"hello","v":5,"create":true}"#), o, 0)
         .unwrap();
     let w = last_of(&drain(&mut r), "welcome");
     assert_eq!(w["invite"]["text"], "Movie night at Sam's:");
@@ -630,7 +771,7 @@ fn a_server_with_its_own_invite_text_tells_whoever_joins() {
     // nothing set: the plugin's own
     let (o, mut r) = Outlet::new();
     Hub::new(None)
-        .join(&hello(r#"{"t":"hello","v":4,"create":true}"#), o, 0)
+        .join(&hello(r#"{"t":"hello","v":5,"create":true}"#), o, 0)
         .unwrap();
     assert!(last_of(&drain(&mut r), "welcome").get("invite").is_none());
     let long = "x".repeat(300);
@@ -645,12 +786,12 @@ fn a_press_gets_its_id_back() {
     let hub = Hub::new(None);
     let (host, mut rh) = join(
         &hub,
-        r#"{"t":"hello","v":4,"create":true,"mode":"host","id":"hhhhhhhh"}"#,
+        r#"{"t":"hello","v":5,"create":true,"mode":"host","id":"hhhhhhhh"}"#,
         1000,
     );
     let (guest, mut rg) = join(
         &hub,
-        &format!(r#"{{"t":"hello","v":4,"room":"{}","id":"gggggggg"}}"#, host.code),
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"gggggggg"}}"#, host.code),
         1000,
     );
     drain(&mut rh);
@@ -669,7 +810,7 @@ fn a_press_gets_its_id_back() {
 #[test]
 fn a_sync_says_which_press_of_yours_arrived_last() {
     let hub = Hub::new(None);
-    let (host, mut rh) = join(&hub, r#"{"t":"hello","v":4,"create":true,"id":"hhhhhhhh"}"#, 1000);
+    let (host, mut rh) = join(&hub, r#"{"t":"hello","v":5,"create":true,"id":"hhhhhhhh"}"#, 1000);
     send(&hub, &host, r#"{"t":"pause","pos":5,"ref":"x9"}"#, 1100);
     drain(&mut rh);
     send(&hub, &host, r#"{"t":"resync"}"#, 1200);

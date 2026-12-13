@@ -8,7 +8,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use super::msg::{MemberView, RoomView, ServerMsg, encode};
-use super::{DEFAULT_AHEAD_S, DEFAULT_CATCHUP_S, Outlet, clamp_pos, short};
+use super::{DEFAULT_AHEAD_S, DEFAULT_CATCHUP_S, DEFAULT_SIZE, Outlet, clamp_pos, short};
 use crate::auth::Key;
 
 /// Leaving this close to the end (seconds) is finishing, not dropping out.
@@ -196,6 +196,8 @@ pub(crate) struct Member {
     pub stop_lag: Option<f64>,
     /// The id of their last press, told back in their `sync`, so after a reconnect they know whether it arrived.
     pub last_press: String,
+    /// Their address, hashed, when it tells viewers apart. Not saved.
+    pub viewer: Option<[u8; 16]>,
 }
 
 /// Members the room waits for before it plays.
@@ -226,6 +228,10 @@ pub(crate) struct Room {
     pub ahead_at: f64,
     /// Nobody takes over from a host who's gone.
     pub remember_host: bool,
+    /// The most members the room takes (the server's limit may be lower).
+    pub size: u32,
+    /// Limits how many members may join from one address, when the server doesn't already.
+    pub guard: bool,
     /// Members the room went on without; not waited for again until back within the max or re-aligned.
     pub excused: Vec<String>,
     pub hold: Option<Hold>,
@@ -271,6 +277,8 @@ impl Room {
             catchup_at: DEFAULT_CATCHUP_S,
             ahead_at: DEFAULT_AHEAD_S,
             remember_host: false,
+            size: DEFAULT_SIZE,
+            guard: true,
             excused: Vec::new(),
             hold: None,
             state: PlayState::new(now),
@@ -300,6 +308,8 @@ impl Room {
             catchup_at: self.catchup_at,
             ahead_at: self.ahead_at,
             remember_host: self.remember_host,
+            size: self.size,
+            guard: self.guard,
             host_gone: self.host_gone_since,
             drop_at: self.drop_at(),
             excused: self.excused.clone(),
