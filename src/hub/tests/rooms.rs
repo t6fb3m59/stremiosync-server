@@ -604,10 +604,10 @@ fn one_network_keeps_only_so_many_rooms_open() {
     // an hour on, it could open more, but still has two
     assert_eq!(open(1, 3_600_000).unwrap_err(), JoinError::RoomsOpen);
     open(2, 3_600_000).unwrap();
-    // one of them closes: room for another
+    // everyone leaves one of them: room for another, though the empty room is still there
     hub.leave(&first, 3_600_001);
-    hub.tick(3_600_002 + EMPTY_ROOM_MS);
-    open(1, 3_600_003 + EMPTY_ROOM_MS).unwrap();
+    open(1, 3_600_002).unwrap();
+    assert_eq!(open(1, 3_600_003).unwrap_err(), JoinError::RoomsOpen);
     // a network a proxy hides isn't counted
     for _ in 0..3 {
         let mut hidden = hello(r#"{"t":"hello","v":5,"create":true}"#);

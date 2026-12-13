@@ -597,9 +597,13 @@ impl Hub {
                 return Err(JoinError::Taken);
             }
             if self.limits.address_rooms > 0 {
-                let held = hello
-                    .site
-                    .map_or(0, |s| st.rooms.values().filter(|r| r.site == Some(s)).count());
+                // empty rooms don't count: a full server closes them to make way
+                let held = hello.site.map_or(0, |s| {
+                    st.rooms
+                        .values()
+                        .filter(|r| r.site == Some(s) && !r.members.is_empty())
+                        .count()
+                });
                 if held >= self.limits.address_rooms as usize {
                     return Err(JoinError::RoomsOpen);
                 }
