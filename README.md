@@ -40,7 +40,7 @@ helm install sync oci://ghcr.io/t6fb3m59/charts/stremiosync -n stremiosync --cre
   --set service.type=NodePort --set service.nodePort=30801
 ```
 
-Add `--version 1.3.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
+Add `--version 1.4.0` to pin a release; `deploy/helm/stremiosync` installs the chart from a clone instead.
 
 **Kubernetes (Helm) with automatic updates** (needs [Keel](https://keel.sh)):
 
@@ -62,7 +62,7 @@ Both publish the server on port 30801 of your nodes, for your reverse proxy. The
 
 In Stremio Enhanced: Settings → Plugins → StremioSync → **Servers**. Add your server's address (for example `watch.example.org`) and pick it for new rooms. If the server has a password, a field for it appears next to the server there; the plugin checks it with the server, and proves it on each connection without ever sending it.
 
-The server speaks room protocol version **3**, documented in the plugin's [protocol reference](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md). A plugin speaking another version is refused with a clear message asking to update.
+The server speaks room protocol version **5**, documented in the plugin's [protocol reference](https://github.com/t6fb3m59/stremiosync-plugin/blob/main/docs/protocol.md). A plugin speaking another version is refused with a clear message asking to update.
 
 ## Security
 
