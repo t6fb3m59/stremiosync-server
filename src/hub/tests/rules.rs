@@ -457,7 +457,7 @@ fn someone_who_cant_open_the_new_title_is_not_waited_for() {
         &format!(r#"{{"t":"status","key":"tt2","inPlayer":true,"rdy":{seq}}}"#),
         2500,
     );
-    // none of the guest's add-ons knows tt2: they stay on what they were watching and say so
+    // none of the guest's addons knows tt2: they stay on what they were watching and say so
     send(
         &hub,
         &guest,

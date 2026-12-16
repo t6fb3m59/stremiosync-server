@@ -90,7 +90,7 @@ impl PlayState {
     }
 }
 
-/// Never a stream or add-on URL: with debrid those carry API keys.
+/// Never a stream or addon URL: with debrid those carry API keys.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Media {
     pub key: String,
@@ -142,7 +142,7 @@ impl Wait {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Cant {
-    /// None of their add-ons can open it.
+    /// None of their addons can open it.
     Open,
     /// Their player failed the stream.
     Play,

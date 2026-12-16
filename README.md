@@ -18,7 +18,7 @@ The plugin works without a server: by default its rooms run through public Nostr
 - **Privacy by design:** room codes and passwords never reach the server, member IDs are different for every server and room, and the logs contain no names, IDs, codes or IP addresses.
 - **Small and portable:** a single static Rust binary in a non-root Alpine image (amd64, arm64, arm/v7) with a built-in healthcheck, and a Helm chart with an optional Ingress.
 
-The server is **not end-to-end encrypted**: it sees names, titles and play/pause in its rooms (never video, stream links or add-on addresses). If you need end-to-end encryption, use the plugin's Nostr rooms; the plugin's README [compares the two](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
+The server is **not end-to-end encrypted**: it sees names, titles and play/pause in its rooms (never video, stream links or addon addresses). If you need end-to-end encryption, use the plugin's Nostr rooms; the plugin's README [compares the two](https://github.com/t6fb3m59/stremiosync-plugin#nostr-rooms-or-a-server).
 
 ## Quick start
 
