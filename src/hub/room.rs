@@ -471,19 +471,22 @@ impl Room {
             PauseWhen::Host => id == self.host,
             PauseWhen::Anyone => true,
         } || (id == self.host && self.host_kept());
-        if !covered || (self.state.paused && !self.state.brief) || self.media.key.is_empty() {
+        // picking another source during a wait: still waited for
+        let coming = !self.state.brief && self.members.get(id).is_some_and(|m| m.picking);
+        if !covered || (self.state.paused && (self.hold.is_none() || coming)) || self.media.key.is_empty() {
             return;
-        }
-        // a skip's short hold becomes a pause
-        if self.state.brief {
-            self.hold = None;
-            self.state.hold = false;
-            self.state.brief = false;
         }
         let at = if self.changed_at <= heard { heard.min(now) } else { now };
         if dur > 0.0 && self.state.expected(at) >= dur - FINISHED_S {
             debug!("room {}: a member finished the title", short(&self.code));
             return;
+        }
+        // a wait becomes a pause
+        if self.hold.take().is_some() {
+            self.state.hold = false;
+            self.state.catchup = false;
+            self.state.brief = false;
+            self.dirty = true;
         }
         self.state.pos = clamp_pos(self.state.expected(at));
         self.state.paused = true;
@@ -573,11 +576,17 @@ impl Room {
     pub fn check_hold(&mut self, now: i64) {
         let Some(h) = &mut self.hold else { return };
         let before = h.waiting.len();
-        let (members, seq) = (&self.members, self.state.seq);
+        let (members, seq, catchup, brief) = (&self.members, self.state.seq, h.catchup, h.skipper.is_some());
         h.waiting.retain(|id| {
-            members
-                .get(id)
-                .is_some_and(|m| (m.in_player || m.picking || m.follow) && m.cant.is_none() && m.ready_seq != seq)
+            members.get(id).is_some_and(|m| {
+                // no time limit on catching up: only while they still watch the title
+                let here = if catchup || brief {
+                    m.watching
+                } else {
+                    m.in_player || m.picking || m.follow
+                };
+                here && m.cant.is_none() && m.ready_seq != seq
+            })
         });
         if h.waiting.len() != before {
             self.dirty = true;
@@ -607,7 +616,12 @@ impl Room {
         if self.max_diff <= 0.0 || self.members.len() <= 1 {
             return;
         }
-        let Some(d) = self.members.get(id).filter(|m| m.watching).and_then(|m| m.drift) else {
+        let Some(d) = self
+            .members
+            .get(id)
+            .filter(|m| m.watching && m.cant.is_none())
+            .and_then(|m| m.drift)
+        else {
             return;
         };
         if let Some(i) = self.excused.iter().position(|e| e == id) {
@@ -624,7 +638,7 @@ impl Room {
         let mut behind: Vec<(u64, String)> = self
             .members
             .values()
-            .filter(|m| m.watching && m.drift.is_some_and(|x| x < -max) && !excused.contains(&m.id))
+            .filter(|m| m.watching && m.cant.is_none() && m.drift.is_some_and(|x| x < -max) && !excused.contains(&m.id))
             .map(|m| (m.order, m.id.clone()))
             .collect();
         behind.sort();

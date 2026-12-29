@@ -239,7 +239,7 @@ pub(super) fn load_room(s: SRoom, now: i64) -> Room {
         excused: s.excused.iter().map(|e| unid(e)).collect(),
         hold: s.hold.map(|h| Hold {
             waiting: h.waiting.iter().map(|w| unid(w)).collect(),
-            since: h.since,
+            since: now, // nobody could load while the server was away
             catchup: h.catchup,
             skipper: h.skipper.as_ref().map(|s| unid(s)),
         }),

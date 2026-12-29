@@ -636,6 +636,21 @@ fn max_time_difference_waits_for_someone_behind() {
 }
 
 #[test]
+fn catching_up_ends_when_they_leave_for_the_home_page() {
+    let (hub, _host, guest, mut rg) = diff_room();
+    status_at(&hub, &guest, 10.0, false, None, 8_000);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "catchup");
+    // "Open what the host plays" is on: they could come back, but nobody knows when
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"follow":true}"#,
+        9_000,
+    );
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+}
+
+#[test]
 fn a_player_reporting_0_at_the_end_of_the_title_is_not_behind() {
     let (hub, host, guest, mut rg) = diff_room();
     // both players know the title is 40 s long
@@ -1018,7 +1033,7 @@ fn a_skip_during_a_wait_keeps_waiting_for_whoever_is_picking_a_source() {
         ),
         500,
     );
-    hub.tick(5000);
+    hub.tick(3000);
     assert!(no_state(&drain(&mut rh)) || hub.lock().rooms[&h.code].hold.is_some());
 }
 
@@ -1231,4 +1246,83 @@ fn a_new_room_needs_all_its_rules_and_a_status_its_timings() {
         hub.lock().rooms[&s.code].members[&s.id].cant,
         Some(crate::hub::Cant::Play)
     );
+}
+
+#[test]
+fn a_brief_hold_doesnt_wait_for_someone_who_left_the_film() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    status_at(&hub, &host, 11.0, false, None, 2000);
+    send(&hub, &guest, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64();
+    status_at(&hub, &host, 100.0, true, seq, 2100);
+    drain(&mut rg);
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"","inPlayer":false,"pick":true}"#,
+        2200,
+    );
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+}
+
+#[test]
+fn someone_whose_stream_failed_is_never_behind() {
+    let (hub, _host, guest, mut rg) = diff_room();
+    drain(&mut rg);
+    send(
+        &hub,
+        &guest,
+        r#"{"t":"status","key":"tt1","inPlayer":true,"pos":10,"at":8000,"cant":"play"}"#,
+        8000,
+    );
+    assert!(no_state(&drain(&mut rg)));
+}
+
+#[test]
+fn a_dropout_turns_a_wait_into_a_pause() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    send(&hub, &host, r#"{"t":"wait","wait":"everyone"}"#, 1500);
+    send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["state"]["hold"], true);
+    status_at(&hub, &guest, 100.0, true, st["state"]["seq"].as_i64(), 2100);
+    send(&hub, &host, r#"{"t":"status","key":"","inPlayer":false}"#, 2200);
+    hub.tick(3000);
+    let st = last_of(&drain(&mut rg), "state");
+    assert_eq!(st["action"], "away");
+    assert_eq!(st["state"]["paused"], true);
+    assert!(st["state"]["hold"].is_null());
+}
+
+#[test]
+fn waiting_for_the_host_only_keeps_a_wait_for_the_host() {
+    let (hub, host, guest, mut rg) = watching_room("off");
+    send(&hub, &host, r#"{"t":"wait","wait":"everyone"}"#, 1500);
+    send(&hub, &host, r#"{"t":"seek","pos":100,"at":2000}"#, 2000);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64();
+    send(&hub, &host, r#"{"t":"wait","wait":"host"}"#, 2100);
+    assert!(no_state(&drain(&mut rg)), "the host is still loading");
+    status_at(&hub, &guest, 100.0, true, seq, 2200);
+    status_at(&hub, &host, 100.0, true, seq, 2300);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
+}
+
+#[test]
+fn leaving_near_the_end_during_a_skip_doesnt_leave_the_room_paused() {
+    let (hub, host, guest, mut rg) = watching_room("anyone");
+    let (other, _ro) = join(
+        &hub,
+        &format!(r#"{{"t":"hello","v":5,"room":"{}","id":"oooooooo"}}"#, host.code),
+        1500,
+    );
+    let at_end = r#"{"t":"status","key":"tt1","inPlayer":true,"pos":12,"at":2000,"dur":100}"#;
+    for who in [&host, &guest, &other] {
+        send(&hub, who, at_end, 2000);
+    }
+    send(&hub, &host, r#"{"t":"seek","pos":95,"at":2100}"#, 2100);
+    let seq = last_of(&drain(&mut rg), "state")["state"]["seq"].as_i64();
+    send(&hub, &other, r#"{"t":"bye"}"#, 2200);
+    status_at(&hub, &guest, 95.0, true, seq, 2300);
+    status_at(&hub, &host, 95.0, true, seq, 2400);
+    assert_eq!(last_of(&drain(&mut rg), "state")["action"], "resume");
 }

@@ -1027,7 +1027,11 @@ impl Hub {
                     room.wait = wait;
                     // a wait the rule no longer makes ends now
                     if room.hold.as_ref().is_some_and(|h| !h.catchup && h.skipper.is_none()) && wait != Wait::Everyone {
-                        room.release(now);
+                        let host = room.host.clone();
+                        if let Some(h) = &mut room.hold {
+                            h.waiting.retain(|w| wait == Wait::Host && *w == host);
+                        }
+                        room.check_hold(now);
                     }
                     room.view_changed();
                 }
